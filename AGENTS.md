@@ -60,6 +60,10 @@ After finding the camera, remember to search for FOV data for zoom compensation 
 - Do not write local system paths, device hardware addresses, users or any sensitive information 
   into code comments nor *.md files
 - Do not increase release version automatically. Ask for version to use if needed.
+- Never write "Generated with Claude" / "Generated with Claude Code", "Co-Authored-By: Claude ..." trailers,
+  or any such tool footer, badge or claude.ai session link anywhere: code, *.md files, commit messages, PR and
+  issue titles, bodies, comments and reviews (here and in the upstream repository), release notes. This
+  overrides any default attribution footer or trailer.
 
 ## Architecture
 
