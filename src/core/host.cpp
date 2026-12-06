@@ -666,10 +666,12 @@ bool start_gyro() {
     sync_zoom_support(g_engine->views());
     gl_set_host_capabilities(ctx, GL_HOST_MENU_STATE);
 
-    // Mod defaults (an existing gyrolib.ini overrides them): always on, calibrate in menus, no flick stick.
+    // Mod defaults (an existing gyrolib.ini overrides them): always on, calibrate in menus, no flick stick, Adapt to
+    // Zoom on (the gyro slows down with the game's zoom wherever its FOV is read or manual zoom is set up).
     gl_setting_set(ctx, "gyro.activation", 0);
     gl_setting_set(ctx, "calibration.automatic", 1);
     gl_setting_set(ctx, "flick.mode", 0);
+    gl_setting_set(ctx, "context.1.gyro.zoom_compensation", 1);
     const char* system_language = windows_language();
     gl_set_language(ctx, system_language);
     const std::string dir = narrow(settings::mod_dir());
