@@ -246,8 +246,8 @@ per-view **"Steam Input mouse"** row, shown while the selected controller is und
 ### Zoom compensation
 
 When you aim down sights or look through a scope, the game narrows its field of view (FOV), so the same gyro turn moves
-the image further on screen. GyroLib's **Adapt to Zoom** (`gyro.zoom_compensation`, Off by default) slows the gyro by the
-zoom, so aiming feels the same at every zoom. The ADS, ALT_ADS and OTHER sensitivity profiles inherit it from the main
+the image further on screen. GyroLib's **Adapt to Zoom** (`gyro.zoom_compensation`, on by default; an existing
+`gyrolib.ini` keeps its own value) slows the gyro by the zoom, so aiming feels the same at every zoom. The ADS, ALT_ADS and OTHER sensitivity profiles inherit it from the main
 tab. It scales only the gyro's turns, not flick stick or the saved sensitivity; Gyro4All adds no second FOV scale of its
 own.
 

@@ -5,6 +5,13 @@ or gyro to stick.
 
 ## Findings
 
+- 2026-12-06 **Adapt to Zoom on by default.** Mafia II's user test (next entry) showed what the old default costs: the
+  FOV was reported and the scale computed, but nothing was applied until the player found the switch in the panel, and
+  the zoomed view felt far too sensitive. `start_gyro`'s mod defaults now set `context.1.gyro.zoom_compensation` to 1
+  (an existing `gyrolib.ini` keeps its value; the sensitivity profiles inherit it). INI template and
+  `docs/ADVANCED.md` say so; the settings window's translated note still says "switch it on". Unit tests pass. In game
+  only checked through an existing `gyrolib.ini` set to 1 (Mafia II), **not with a fresh `gyrolib.ini`**.
+
 - 2026-12-06 **Mafia II: Definitive Edition (Illusion Engine): camera source found by reading the exe, new engine
   module `src/engines/illusion/`.** Steam build, exe time stamp `0x5EE8BA60`, x64, D3D11, image base `0x140000000`. Not
   packed (`.text` entropy 6.4), no anti-debugging seen; XInput 1.4 and DirectInput 8 imports. No RTTI for the game's
