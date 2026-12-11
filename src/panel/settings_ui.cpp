@@ -500,6 +500,8 @@ void widgets(float s) {
     help(keyed("GyroOffButtons", Text::GyroOffHelp));
     ImGui::SameLine();
     text_setting("GyroOffButtons", tr(Text::GyroOffHint));
+    slider_int(tr(Text::GyroOffHold), "GyroOffHoldMs", 0, 2000, 200);
+    tip(keyed("GyroOffHoldMs", Text::GyroOffHoldHelp));
 
     section(tr(Text::SecControllerEmulation), s);
     ImGui::AlignTextToFramePadding();
@@ -514,6 +516,8 @@ void widgets(float s) {
     tip(keyed("XInputNintendoLabels", Text::NintendoHelp, true));
     checkbox(Text::TouchpadBack, "XInputTouchpadBack", 1);
     tip(keyed("XInputTouchpadBack", Text::TouchpadBackHelp, true));
+    checkbox(Text::DualSenseAsDs4, "DualSenseAsDualShock4");
+    tip(keyed("DualSenseAsDualShock4", Text::DualSenseAsDs4Help, true));
 
     section(tr(Text::SecFlickStick), s);
     checkbox(Text::NativeFlick, "NativeFlickStick");

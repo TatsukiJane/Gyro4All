@@ -12,6 +12,7 @@
 #include "stick_camera.hpp"
 #include "stick_fallback.hpp"
 #include "nativepad.hpp"
+#include "notice_text.hpp"
 #include "notify.hpp"
 #include "overlay.hpp"
 #include "panel_host.hpp"
@@ -22,6 +23,7 @@
 #include "settings_text.hpp"
 #include "thread_value.hpp"
 #include "util.hpp"
+#include "crashlog.hpp"
 #include "writewatch.hpp"
 #include "xinput.hpp"
 #include "zoom.hpp"
@@ -124,10 +126,11 @@ FILETIME g_mod_ini_time{}, g_profile_ini_time{};
 // StickCameraPassButtons: held longer than kPassMs, the right stick goes to the game (a weapon wheel on R1).
 std::vector<int> g_pass_buttons;
 constexpr uint64_t kPassMs = 200;
-// GyroOffButtons: held longer than kPassMs, the gyro doesn't turn the camera until they are released (a weapon wheel the
+// GyroOffButtons: held for GyroOffHoldMs (0 = at once), the gyro doesn't turn the camera until they are released (a weapon wheel the
 // game opens on a held button while it keeps the camera's writes: Zombie Army 4's triangle). Decided from last frame's
 // buttons, like the sensitivity profiles.
 std::vector<int> g_off_buttons;
+int g_off_hold_ms = 200;
 bool g_off_held = false;
 bool g_long_press = false;         // GL_HOST_LONG_PRESS_BLOCKING declared (longpress.cpp, applied by xinput/nativepad)
 std::vector<uint32_t> g_registered;  // engine view ids registered with GyroLib (tabs in the panel)
@@ -202,6 +205,7 @@ int parse_button(std::string name) {
     return -1;
 }
 
+static_assert(notice::kLanguageCount == g4a::settings_text::kLanguageCount, "notices: the panel's languages");
 int g_profiles_language = -1;  // settings_text column of the profile tabs' texts; -1 = not written yet
 
 // At start and when Gyro4All.ini or the game's profile is saved. A changed button or mode starts the profile over (off)
@@ -467,7 +471,7 @@ void trace_frame(uint64_t now_ns, bool camera, uint32_t new_samples, const gl_ou
     if (mark && !g_trace.mark_down) {
         std::fprintf(g_trace.file, "M,%llu\n", (unsigned long long)now_ns);
         log("trace: drift mark");
-        notify::show(L"Gyro4All: drift mark saved", 2);
+        notify::show(notice::text<notice::Id::DriftMarkSaved>(), 2);
     }
     g_trace.mark_down = mark;
     if (camera)
@@ -751,7 +755,7 @@ int button_setting(const wchar_t* key) {
 
 // Zoom compensation's settings (zoom.hpp): at start and when Gyro4All.ini or the game's profile is saved (logged when
 // they change). The zoom levels start over only when their own settings change.
-// GyroOffButtons= (comma-separated button names): at start and when Gyro4All.ini or the game's profile is saved.
+// GyroOffButtons= (comma-separated button names) and GyroOffHoldMs=: at start and when Gyro4All.ini or the game's profile is saved.
 void load_off_buttons(const char* why) {
     std::vector<int> buttons;
     std::string names;
@@ -763,12 +767,14 @@ void load_off_buttons(const char* why) {
             log("settings: GyroOffButtons: unknown button '%s'", name.c_str());
         }
     static bool loaded = false;
-    if (loaded && buttons == g_off_buttons) return;  // logged at start and on a change only
+    const int hold_ms = std::clamp(settings::get(L"GyroOffHoldMs", 200), 0, 2000);
+    if (loaded && buttons == g_off_buttons && hold_ms == g_off_hold_ms) return;  // logged at start and on a change only
     loaded = true;
     g_off_buttons = buttons;
+    g_off_hold_ms = hold_ms;
     g_off_held = false;
-    if (!names.empty()) log("settings: GyroOffButtons=%s (held over %llu ms: no gyro until released) (%s)", names.c_str(),
-                            (unsigned long long)kPassMs, why);
+    if (!names.empty()) log("settings: GyroOffButtons=%s (held for %d ms: no gyro until released) (%s)", names.c_str(),
+                            hold_ms, why);
 }
 
 void load_zoom(const char* why) {
@@ -923,8 +929,7 @@ void learn_dualsense() {
     log("dualsense: the game's own PlayStation support closed the DualSense unread (it only knows the DualShock 4): %s %s",
         ok ? (created ? "profile created," : "profile updated,") : "could not write", narrow(settings::profile_path()).c_str());
     if (ok)
-        notify::show(L"This game's PlayStation support doesn't know the DualSense: it works as an Xbox controller for now.\n"
-                     L"Restart the game to use it as a PlayStation controller (DualShock 4).", 15);
+        notify::show(notice::text<notice::Id::DualSenseAsXboxForNow>(), 15);
 }
 
 // The DualShock 4 identity learn_dualsense wrote was rejected too (the game opened the DualSense shown as a DualShock 4
@@ -940,7 +945,7 @@ void unlearn_dualsense() {
     log("dualsense: the game rejected the DualSense shown as a DualShock 4 too (opened, closed unread): shown as an Xbox "
         "controller, DualSenseAsDualShock4=0 %s %s",
         ok ? "written to" : "could not be written to", narrow(settings::profile_path()).c_str());
-    notify::show(L"This game doesn't take the DualSense as a DualShock 4 either: it works as an Xbox controller.", 10);
+    notify::show(notice::text<notice::Id::DualSenseNotDs4>(), 10);
 }
 
 void status() {
@@ -1127,9 +1132,7 @@ void restore_after_reopen(const gl_diagnostics& d, ULONGLONG now, bool reopened,
             return;
         }
         log("gyro: calibration still missing after the reopen (bias 0 0 0): notice to recalibrate");
-        notify::show(L"Gyro4All: the controller reconnected without its gyro calibration, so the camera may drift. "
-                     L"Put the controller down and use \"Recalibrate gyro\" in the settings panel.",
-                     12);
+        notify::show(notice::text<notice::Id::ReconnectedUncalibrated>(), 12);
     }
 }
 
@@ -1660,6 +1663,35 @@ gl_steam* create(HMODULE steam) {
 }
 }  // namespace legacy_steam
 
+// A game that reads its controller through Steam Input's own API with its official in-game layout gets no Steam virtual
+// pad while it has focus, and Steam hides the physical controller from the game's process: GyroLib then sees only its
+// Steam Input endpoint ("Steam Input controller"), with no controls of its own, so the panel can't be used with the
+// controller and its controller settings are missing (Horizon Forbidden West, MODLOG 2026-12-09). Told once, after
+// 5 s in focus like that. Not with Gyro4All's reader for old Steamworks DLLs (Horizon Zero Dawn): it shows the controller.
+void warn_hidden_controller(bool focused) {
+    static ULONGLONG since = 0;
+    static bool told = false;
+    if (told || legacy_steam::g_reader) return;
+    bool steam = false, sdl = false;
+    for (uint32_t i = 0, n = gl_endpoint_count(g_gyro->get()); i < n; ++i) {
+        gl_endpoint e{};
+        if (gl_get_endpoint(g_gyro->get(), i, &e) != GL_OK || !e.connected) continue;
+        steam |= e.source == GL_SOURCE_STEAM;
+        sdl |= e.source == GL_SOURCE_SDL;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (!focused || !steam || sdl) {
+        since = 0;
+        return;
+    }
+    if (!since) since = now;
+    if (now - since < 5000) return;
+    told = true;
+    log("gyro: Steam Input hides the controller: GyroLib sees only Steam Input's endpoint, no controller of its own "
+        "(the game's official Steam Input layout)");
+    notify::show(notice::text<notice::Id::SteamInputOfficialLayout>(), 15);
+}
+
 // Game thread, after the SDL poll and before gl_update, once per frame (the game updates Steam once per frame too).
 void poll_steam(uint64_t now_ns) {
     if (!g_steam && !legacy_steam::g_reader) {
@@ -1831,11 +1863,12 @@ void frame() {
         for (int b : g_off_buttons) held = held || (pad && profile_button_down(pad, b));
         if (!held) off_since = 0;
         else if (!off_since) off_since = now_ns;
-        g_off_held = held && now_ns - off_since >= kPassMs * 1'000'000;
+        g_off_held = held && now_ns - off_since >= uint64_t(g_off_hold_ms) * 1'000'000;
     }
     const bool aim_gameplay = default_view && host.camera_allowed && host.focused && !f.paused && !neutral;
     update_sensitivity_profiles(pad, aim_gameplay);
     localize_sensitivity_profiles(g_gyro->get());
+    notice::set_language(g4a::settings_text::language_index(gl_get_language(g_gyro->get())));
     // Manual zoom levels, like the profiles: read after gl_update, reported on the next frame.
     if (manual_zoom()) {
         const auto down = [&](int b) { return pad && b >= 0 && profile_button_down(pad, b); };
@@ -1940,6 +1973,7 @@ void frame() {
         gl_get_gyro_state(g_gyro->get(), &gs);
         const bool camera = view && host.camera_allowed && gs.enabled;
         log_gyro_changes(host.focused, gs);
+        warn_hidden_controller(host.focused);
         // Played back in sensor time while the gyro may turn the camera; otherwise what wasn't played back is dropped.
         // Not Steam's motion: it has no sensor timestamps (GyroLib stamps it on arrival), and played back with the
         // pacer's extrapolation it turned about 1.3 times too far (Horizon Zero Dawn's reader for old Steamworks DLLs,
@@ -1992,13 +2026,11 @@ void frame() {
     const bool turning = view && host.camera_allowed && !g_engine->hold_gyro();
     if (g_fallback_off) {
         static bool logged = false;
-        if (f.no_camera && !logged) {
+        if (f.no_camera && !f.no_camera_for_now && !logged) {
             logged = true;
             log("stick fallback: off (StickFallback=0), and the engine has no hook for this game's camera: the gyro "
                 "can't turn it");
-            notify::show(L"Gyro4All: this game's camera wasn't found, and StickFallback=0 keeps the gyro off the right "
-                         L"stick: the gyro turns nothing (see Gyro4All.log)",
-                         10);
+            notify::show(notice::text<notice::Id::NoCameraNoFallback>(), 10);
         }
     } else if (f.no_camera || f.stick_pitch) {
         g_stick_fallback.frame_blind(turning && host.focused && !f.paused && !neutral, now_ns);
@@ -2021,9 +2053,7 @@ void frame() {
                 phase = now_phase;
                 g_stick_fallback.force(phase == 0);
                 log("stick fallback test: %s for a minute", phase == 0 ? "forced on" : "detection only");
-                notify::show(phase == 0 ? L"Stick fallback test: the gyro turns the game's right stick for a minute"
-                                        : L"Stick fallback test: direct gyro writes for a minute",
-                             4);
+                notify::show(phase == 0 ? notice::text<notice::Id::FallbackTestStick>() : notice::text<notice::Id::FallbackTestDirect>(), 4);
             }
         }
         g_stick_fallback.frame(known, view_pitch, view_yaw, camera, player_stick, now_ns);
@@ -2078,7 +2108,10 @@ void frame() {
         if (g_engine->recenter(g_recenter_fraction)) g_applied_this_frame = true;
         else log("recenter: view %u rotation not written, request dropped", f.view_id);
     }
-    g_engine->after_frame(gyro_deg);
+    // Convert movement's share of the yaw asked for: the follow check judges the gyro's (and stick camera's) turn only.
+    const double own_yaw = std::abs(yaw + stick_yaw), convert_yaw = std::abs(mouse_yaw);
+    const double follow_share = convert_yaw > 0 ? own_yaw / (own_yaw + convert_yaw) : 1.0;
+    g_engine->after_frame(gyro_deg, follow_share);
 
     const ULONGLONG now = GetTickCount64();
     if (now >= g_next_status) {
@@ -2101,6 +2134,14 @@ bool steam_overlay_open() {
     using Fn = bool(__cdecl*)();
     static Fn mouse = nullptr, gamepad = nullptr;
     static ULONGLONG next_look = 0;
+    // Under Wine/Proton the overlay is Steam's native one and the name answers with Proton's lsteamclient.dll, whose
+    // SteamOverlayIsUsing* are Wine stubs: calling one aborts the game (issue #149). The check stays off there.
+    static const bool wine = [] {
+        const bool found = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
+        if (found) log("steam overlay: running under Wine/Proton; the overlay check is off");
+        return found;
+    }();
+    if (wine) return false;
     if (!mouse && !gamepad) {
         const ULONGLONG now = GetTickCount64();
         if (now < next_look) return false;
@@ -2162,6 +2203,7 @@ void host_configure(Engine& engine) {
     const bool notices = settings::get(L"Notices", 1) != 0;
     log("settings: Notices=%d (Gyro4All.ini, the game's profile overrides)", notices ? 1 : 0);
     notify::set_enabled(notices);
+    notice::set_language(g4a::settings_text::language_index(windows_language()));  // until GyroLib's panel has one
     engine.configure();
     load_sensitivity_profiles(true);
     g_native_flick = settings::get(L"NativeFlickStick", 0) != 0;
@@ -2203,6 +2245,8 @@ void host_configure(Engine& engine) {
     dinputpad::install();
     // Diagnostics: which code writes an address (finding a camera's source); off unless WriteWatch is set.
     if (!settings::get_string(L"WriteWatch").empty()) writewatch::start();
+    // Diagnostics: the exceptions that end the game, logged when raised; off unless CrashLog=1.
+    if (settings::get(L"CrashLog", 0)) crashlog::start();
 }
 
 bool host_frame() {

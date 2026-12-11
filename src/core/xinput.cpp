@@ -5,7 +5,9 @@
 #include "dinputpad.hpp"
 #include "hooks.hpp"
 #include "log.hpp"
+#include "mem.hpp"
 #include "nativepad.hpp"
+#include "notice_text.hpp"
 #include "notify.hpp"
 #include "overlay.hpp"
 
@@ -124,6 +126,14 @@ std::string native_reason(Sign kind) {
     return g_native_reason[kind];
 }
 
+// Why the controller isn't shown as XInput: logged as is; the fixed ones have a translated notice.
+constexpr const char* kNoController = "no controller";
+constexpr const char* kAlreadyXbox = "the controller is already an Xbox (XInput) controller";
+constexpr const char* kSteamInput = "Steam Input handles the controller";
+constexpr const char* kRealPad =
+    "a real XInput controller is connected (Xbox pad, Steam Input or a remapper such as DS4Windows/DSX)";
+constexpr const char* kNoSlot = "no free XInput slot";
+
 // ------------------------------------------------------------------ hooks (any game thread)
 
 constexpr WORD kGuide = 0x0400;
@@ -216,8 +226,19 @@ DWORD get_state(GetState_t real, DWORD user, XINPUT_STATE* state) {
     return real_state(real ? real(user, state) : ERROR_DEVICE_NOT_CONNECTED, state);
 }
 
+// XInputTrace=1: the game's first calls through Gyro4All's hooks, with their slot, answer and caller (the trace's own
+// hooks can't go on exports Gyro4All already hooks inline: protected exes).
+DWORD traced(const char* function, DWORD user, DWORD result, void* caller) {
+    static std::atomic<int> calls{0};
+    if (g_settings.trace && !t_watcher && calls.fetch_add(1, std::memory_order_relaxed) < 32)
+        log("xinput trace: %s(%lu) -> %lu, called from %s", function, user, result,
+            mem::module_offset(reinterpret_cast<uintptr_t>(caller)).c_str());
+    return result;
+}
+
 DWORD WINAPI hk_get_state(DWORD user, XINPUT_STATE* state) {
-    return get_state(original(g_get_state, "XInputGetState", "xinput1_4.dll"), user, state);
+    return traced("XInputGetState", user, get_state(original(g_get_state, "XInputGetState", "xinput1_4.dll"), user, state),
+                  _ReturnAddress());
 }
 
 DWORD WINAPI hk_get_state_ex(DWORD user, XINPUT_STATE* state) {
@@ -265,7 +286,8 @@ DWORD get_caps(GetCaps_t real, DWORD user, DWORD flags, XINPUT_CAPABILITIES* cap
 }
 
 DWORD WINAPI hk_get_caps(DWORD user, DWORD flags, XINPUT_CAPABILITIES* caps) {
-    return get_caps(original(g_get_caps, "XInputGetCapabilities", "xinput1_4.dll"), user, flags, caps);
+    return traced("XInputGetCapabilities", user,
+                  get_caps(original(g_get_caps, "XInputGetCapabilities", "xinput1_4.dll"), user, flags, caps), _ReturnAddress());
 }
 
 void WINAPI hk_enable(BOOL enable) {
@@ -435,7 +457,7 @@ bool passes_through(const void* return_address) {
 
 DWORD WINAPI hk14_get_state(DWORD user, XINPUT_STATE* state) {
     if (passes_through(_ReturnAddress())) return g14_get_state(user, state);
-    return get_state(g14_get_state, user, state);
+    return traced("XInputGetState (1_4)", user, get_state(g14_get_state, user, state), _ReturnAddress());
 }
 
 DWORD WINAPI hk14_set_state(DWORD user, XINPUT_VIBRATION* vibration) {
@@ -445,7 +467,7 @@ DWORD WINAPI hk14_set_state(DWORD user, XINPUT_VIBRATION* vibration) {
 
 DWORD WINAPI hk14_get_caps(DWORD user, DWORD flags, XINPUT_CAPABILITIES* caps) {
     if (passes_through(_ReturnAddress())) return g14_get_caps(user, flags, caps);
-    return get_caps(g14_get_caps, user, flags, caps);
+    return traced("XInputGetCapabilities (1_4)", user, get_caps(g14_get_caps, user, flags, caps), _ReturnAddress());
 }
 
 void WINAPI hk14_enable(BOOL enable) {
@@ -920,6 +942,14 @@ std::wstring widen(const std::string& text) {
     return out;
 }
 
+std::wstring stopped_notice(const std::string& reason) {
+    if (reason == kAlreadyXbox) return notice::text<notice::Id::XInputStoppedXbox>();
+    if (reason == kSteamInput) return notice::text<notice::Id::XInputStoppedSteam>();
+    if (reason == kRealPad) return notice::text<notice::Id::XInputStoppedRealPad>();
+    if (reason == kNoSlot) return notice::text<notice::Id::XInputStoppedNoSlot>();
+    return notice::text<notice::Id::XInputStopped>(widen(reason));  // the game's own controller access (native_sign)
+}
+
 void stop_rumble(SDL_Gamepad* pad) {
     if (g_rumble_sent && pad) SDL_RumbleGamepad(pad, 0, 0, 0);
     g_rumble_sent = 0;
@@ -1224,16 +1254,16 @@ bool frame(gl_context* ctx, gl_sdl* reader, const gl_output& out, bool suppress_
     // through DirectInput or HID was only that check, it reads the controller through XInput.
     const bool listed = pad && g_listed.load() == (uint32_t(SDL_GetGamepadVendor(pad)) << 16 | SDL_GetGamepadProduct(pad));
     if (!pad) {
-        reason = "no controller";
+        reason = kNoController;
     } else if (const SDL_GamepadType type = SDL_GetGamepadType(pad);
                type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE) {
-        reason = "the controller is already an Xbox (XInput) controller";
+        reason = kAlreadyXbox;
     } else if (SDL_GetGamepadSteamHandle(pad)) {
-        reason = "Steam Input handles the controller";
+        reason = kSteamInput;
     } else if (!g_watch_ready) {
         reason = "waiting for the first XInput check";
     } else if (g_real_mask) {  // also with XInput=2: the same pad through a remapper would act twice
-        reason = "a real XInput controller is connected (Xbox pad, Steam Input or a remapper such as DS4Windows/DSX)";
+        reason = kRealPad;
     } else if (g_settings.mode == Auto && g_native[Any] && !rejected && !ignored && !listed) {
         reason = native_reason(Any);
     } else if (g_settings.mode == Auto && g_native[Sony] && SDL_GetGamepadVendor(pad) == 0x054C &&
@@ -1242,7 +1272,7 @@ bool frame(gl_context* ctx, gl_sdl* reader, const gl_output& out, bool suppress_
         // closed unread (it only knows the DualShock 4: from the next start the DualSense is shown to it as one).
         reason = native_reason(Sony);
     } else if (!free_slots) {
-        reason = "no free XInput slot";
+        reason = kNoSlot;
     } else if (g_settings.mode == Auto && !g_native[Sony] && !listed && !ignored && !rejected) {
         // The game opening the controller's HID device: not with a Sony library, whose enumeration opens every HID
         // device (Mortal Shell opens keyboards and lighting controllers for reading too), and not when it closed the
@@ -1346,9 +1376,9 @@ bool frame(gl_context* ctx, gl_sdl* reader, const gl_output& out, bool suppress_
         announce_device_change();
         if (g_settings.controllers_changed) g_settings.controllers_changed();
         if (show)
-            notify::show(L"Controller shown to the game as an Xbox controller (XInput).", 6);
-        else if (pad && reason != "no controller")
-            notify::show(L"Xbox controller translation stopped: " + widen(reason) + L".", 10);
+            notify::show(notice::text<notice::Id::XInputShown>(), 6);
+        else if (pad && reason != kNoController)
+            notify::show(stopped_notice(reason), 10);
     }
     return show;
 }

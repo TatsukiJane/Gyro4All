@@ -7,6 +7,7 @@
 #include "com.hpp"
 #include "decima.hpp"
 #include "fov.hpp"
+#include "hid_path.hpp"
 #include "fusion_camera.hpp"
 #include "illusion_camera.hpp"
 #include "sensor_pacer.hpp"
@@ -23,6 +24,11 @@
 #include "unity_quat.hpp"
 #include "util.hpp"
 #include "zoom.hpp"
+#if defined(_M_X64)
+#include "insomniac_camera.hpp"
+#include <cstring>
+#include <unordered_map>
+#endif
 
 #include <array>
 #include <windows.h>
@@ -50,6 +56,65 @@ int g_failed = 0, g_checks = 0;
             std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
         }                                                                          \
     } while (0)
+
+#if defined(_M_X64)
+void test_insomniac_camera(const insomniac::CameraLayout& layout, const insomniac::CameraLayout& fixture,
+                           const insomniac::CameraLayout& other) {
+    constexpr uintptr_t image = 0x140000000;
+    const uintptr_t views = image + fixture.view_table;
+    const uintptr_t pool_count = image + fixture.actor_pool_count;
+    constexpr uintptr_t table = 0x20000, node = 0x30000, pool = 0x40000, mover = 0x50000;
+    constexpr uintptr_t actor = pool + 0xC0 * 2, slots = 0x60000;
+    const uintptr_t descriptor = image + fixture.mover_descriptor;
+    const uintptr_t slot = slots + 16 * ((descriptor >> 4) & 3);
+    std::unordered_map<uintptr_t, uint64_t> memory{
+        {views, table}, {views + 0xB0, 1}, {views + 0x106, 0}, {table, node},
+        {node, image + fixture.camera_node_vtable}, {node + 8, 1}, {node + 0xB8, 0x00300002},
+        {image + fixture.actor_pool_pointer, pool}, {pool_count, 3}, {actor + 0x10, 3},
+        {actor + 0x80, slots}, {actor + 0x88, 4}, {slot, descriptor}, {slot + 8, mover},
+        {mover, image + fixture.follow_mover_vtable},
+    };
+    const auto read = [&memory](uintptr_t address, auto& out) {
+        const auto it = memory.find(address);
+        if (it == memory.end()) return false;
+        std::memcpy(&out, &it->second, sizeof out);
+        return true;
+    };
+    CHECK(insomniac::active_camera(image, layout, read).mover == mover);
+    CHECK(!insomniac::active_camera(image, other, read).mover);
+    memory[actor + 0x10] = 4;
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+    memory[actor + 0x10] = 3;
+    memory[pool_count] = 2;
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+    memory[pool_count] = 3;
+    memory[views + 0x106] = 1;
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+    memory[views + 0x106] = 0;
+    memory[node + 8] = 2;
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+    memory[node + 8] = 1;
+    memory[mover] = image + other.follow_mover_vtable;
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+    memory[mover] = image + fixture.follow_mover_vtable;
+    CHECK(insomniac::active_camera(image, layout, read).mover == mover);
+}
+
+void test_insomniac() {
+    std::printf("Insomniac: the primary player view must own a live FollowCameraMover\n");
+    constexpr insomniac::CameraLayout remastered{0x60444D0, 0x7A44380, 0x7A4439C, 0x6D04170, 0x3CF3730, 0x3871FD8};
+    constexpr insomniac::CameraLayout miles{0x6A4B920, 0x83FA000, 0x83FA01C, 0x7763C20, 0x43E9A00, 0x3DC8708};
+    test_insomniac_camera(insomniac::kRemasteredCamera, remastered, insomniac::kMilesMoralesCamera);
+    test_insomniac_camera(insomniac::kMilesMoralesCamera, miles, insomniac::kRemasteredCamera);
+
+    const auto turned = insomniac::turn({0, 0}, 5, 6);
+    CHECK(std::abs(turned.yaw + 0.10472f) < 0.00001f);
+    CHECK(std::abs(turned.pitch + 0.08727f) < 0.00001f);
+    const auto clamped = insomniac::turn({-3.1f, 0}, -95, 10);
+    CHECK(clamped.yaw > 3.0f);
+    CHECK(std::abs(clamped.pitch - 1.48353f) < 0.00001f);
+}
+#endif
 
 std::wstring temp_profile(const wchar_t* name) {
     wchar_t dir[MAX_PATH];
@@ -388,6 +453,23 @@ void test_fov_conversion() {
 }
 
 // ---------------------------------------------------------------- profile
+
+void test_xinput_path() {
+    using gyro4all::hid::as_xinput_path;
+    int vendor = 0, product = 0;
+    // USB, Bluetooth, then paths left alone: an XInput device's, not a HID one, no IDs, cut short.
+    CHECK(as_xinput_path(LR"(\\?\hid#vid_054c&pid_0ce6&mi_03#7&abc&0&0000#{4d1e55b2})", vendor, product) ==
+          LR"(\\?\hid#vid_054c&pid_0ce6&ig_00#7&abc&0&0000#{4d1e55b2})");
+    CHECK(vendor == 0x054C && product == 0x0CE6);
+    CHECK(as_xinput_path(LR"(\\?\HID#{00001124-0000}_VID&0002057e_PID&2009#8&Def&0#{4d1e55b2})", vendor, product) ==
+          LR"(\\?\hid#vid_057e&pid_2009&ig_00#8&Def&0#{4d1e55b2})");
+    CHECK(vendor == 0x057E && product == 0x2009);
+    CHECK(as_xinput_path(LR"(\\?\hid#vid_045e&pid_028e&ig_00#8&abc#{4d1e55b2})", vendor, product).empty());
+    CHECK(as_xinput_path(LR"(\\?\usb#vid_054c&pid_0ce6#1#{a5dcbf10})", vendor, product).empty());
+    CHECK(as_xinput_path(LR"(\\?\hid#converteddevice#1#{4d1e55b2})", vendor, product).empty());
+    CHECK(as_xinput_path(LR"(\\?\hid#vid_054c&pid_0ce6)", vendor, product).empty());
+    CHECK(as_xinput_path(L"", vendor, product).empty());
+}
 
 void test_load_missing() {
     std::puts("profile: a missing file gives the default view alone");
@@ -1829,6 +1911,24 @@ void test_unity_profile() {
     CHECK(std::abs(separate.pitch_per_degree - 0.0174533) < 1e-9 && separate.yaw_per_degree == -1);
     CHECK(!(separate == profile) && load_unity_profile(floats) == separate);
     CHECK(!separate.pitch_transform && !separate.yaw_from_camera);
+    // Valheim keeps pitch in degrees and yaw in a UnityEngine.Quaternion on the same player.
+    write_file(floats, "[Unity]\r\nObjectType=Player\r\nPitchPath=m_lookPitch\r\nYawQuaternionPath=m_lookYaw\r\n"
+                       "ObjectCondition=IsOwner()\r\nLook=TakeInput()\r\n");
+    const auto valheim = load_unity_profile(floats);
+    CHECK(valheim.enabled() && valheim.yaw_quaternion && valheim.yaw_path == std::vector<std::string>{"m_lookYaw"});
+    CHECK(valheim.object_condition.size() == 1 && valheim.object_condition[0].path[0] == "IsOwner()");
+    CHECK(valheim.look.size() == 1 && valheim.look[0].path[0] == "TakeInput()" && separate.object_condition.empty());
+    CHECK(!separate.yaw_quaternion && !profile.yaw_quaternion);
+    {
+        using namespace gyro4all::unity;
+        Quaternion heading;
+        CHECK(!unpack_unit_rotation({}, heading));
+        CHECK(!unpack_unit_rotation({0, NAN, 0, 1}, heading));
+        CHECK(unpack_unit_rotation({0, 0, 0, 1.05f}, heading));
+        CHECK(unpack_unit_rotation(to_native(from_euler(-15, 179, 11)), heading));
+        const auto angles = view_angles(from_native(to_native(add_turn(heading, 0, 3))));
+        CHECK(std::abs(angles.yaw + 178) < 1e-4 && std::abs(angles.pitch - 15) < 1e-4);
+    }
     // A yaw relative to a body the game turns itself, through a LinkedList (Firewatch's camera mode stack).
     write_file(floats, "[Unity]\r\nObjectType=vgCameraController\r\nPitchPath=cameraModeStack[vgCameraModeInstance].localOffset.y\r\n"
                        "PitchPerDegree=1\r\nYawPath=cameraModeStack[vgCameraModeInstance].localOffset.x\r\nYawFromCamera=1\r\n");
@@ -2311,6 +2411,9 @@ int main() {
     CHECK(!decima::is_hzd_remastered_executable(L"games/HorizonZeroDawn.exe"));
     CHECK(!decima::is_hzd_remastered_executable(L"HorizonZeroDawnRemastered.exe/Other.exe"));
     CHECK(!decima::is_hzd_remastered_executable(L"HorizonZeroDawnRemasteredLauncher.exe"));
+#if defined(_M_X64)
+    test_insomniac();
+#endif
     test_unity_pitch_state();
     test_unity_profile();
     test_unity_aim_check();
@@ -2407,6 +2510,7 @@ int main() {
     test_surface_turn_wall();
     test_surface_turn_pitch_limit();
     test_surface_turn_straight_up_a_wall();
+    test_xinput_path();
     run_profile_trigger_tests(g_checks, g_failed);
     run_update_rotation_x86_tests(g_checks, g_failed);
     run_manager_tests(g_checks, g_failed);

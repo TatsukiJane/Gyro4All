@@ -5,6 +5,7 @@
 #include "log.hpp"
 #include "mem.hpp"
 #include "hooks.hpp"
+#include "notice_text.hpp"
 #include "notify.hpp"
 #include "settings.hpp"
 #include "unity_aim.hpp"
@@ -39,6 +40,7 @@ ULONGLONG g_api_first = 0, g_api_next = 0;
 
 struct Api {
     void* main = nullptr;
+    void* quaternion = nullptr;
     void* transform = nullptr;
     void* get_rotation = nullptr;
     void* set_rotation = nullptr;
@@ -67,6 +69,7 @@ bool resolve_api() {
     void* time = g_runtime.find_class("UnityEngine", "Time");
     void* cursor = g_runtime.find_class("UnityEngine", "Cursor");
     g_api.main = g_runtime.find_method(camera, "get_main", 0);
+    g_api.quaternion = g_runtime.find_class("UnityEngine", "Quaternion");
     g_api.transform = g_runtime.find_method(component, "get_transform", 0);
     g_api.get_rotation = g_runtime.find_method(transform, "get_rotation", 0);
     g_api.set_rotation = g_runtime.find_method(transform, "set_rotation", 1);
@@ -139,9 +142,7 @@ void update_api() {
         g_api_state = ApiState::Failed;
         log("unity: Camera/Transform methods not found (main %d, transform %d, get_rotation %d, set_rotation %d): gyro as right stick",
             g_api.main != nullptr, g_api.transform != nullptr, g_api.get_rotation != nullptr, g_api.set_rotation != nullptr);
-        notify::show(L"Gyro4All: this game's Unity camera can't be reached, so the gyro goes to the right stick.\n"
-                     L"Please report it with Gyro4All\\Gyro4All.log.",
-                     15);
+        notify::show(notice::text<notice::Id::UnityCameraUnreachable>(), 15);
     }
 }
 
@@ -245,7 +246,7 @@ bool exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) 
 // --- The profile's view ---
 
 ManagedPath g_pair_path, g_pitch_path, g_yaw_path, g_camera_path, g_pitch_object_path, g_yaw_object_path, g_zoom_path;
-std::vector<ManagedPath> g_look_paths;
+std::vector<ManagedPath> g_look_paths, g_object_paths;
 
 void once(std::string& told, const std::string& text);
 
@@ -396,14 +397,69 @@ bool write_axis(uintptr_t address, double per_degree, double degrees) {
     return address && std::isfinite(value) && mem::guarded_store(address, &value, sizeof(value));
 }
 
+bool yaw_address(void* root, uintptr_t& address) {
+    if (!g_profile.yaw_quaternion) return float_address(g_yaw_path, root, address);
+    static std::string told;
+    FieldValue value;
+    if (!g_yaw_path.resolve(g_runtime, root, value)) return false;
+    if (!value.address || value.copy || value.type != kTypeValueType || !g_api.quaternion || value.klass != g_api.quaternion) {
+        once(told, "YawQuaternionPath must end at a writable UnityEngine.Quaternion field");
+        return false;
+    }
+    address = value.address;
+    return true;
+}
+
+bool read_yaw_rotation(uintptr_t address, Quaternion& rotation) {
+    NativeQuaternion native{};
+    return address && mem::rd(address, native) && unpack_unit_rotation(native, rotation);
+}
+
+bool read_yaw(uintptr_t address, double& degrees) {
+    if (!g_profile.yaw_quaternion) return read_axis(address, g_profile.yaw_per_degree, degrees);
+    Quaternion rotation;
+    if (!read_yaw_rotation(address, rotation)) return false;
+    degrees = unity::view_angles(rotation).yaw;
+    return true;
+}
+
+bool turn_yaw_field(uintptr_t address, double yaw) {
+    if (!g_profile.yaw_quaternion) {
+        double current = 0;
+        return read_axis(address, g_profile.yaw_per_degree, current) &&
+               write_axis(address, g_profile.yaw_per_degree, current + yaw);
+    }
+    if (yaw == 0) return true;
+    Quaternion rotation;
+    if (!std::isfinite(yaw) || !read_yaw_rotation(address, rotation)) return false;
+    const NativeQuaternion turned = to_native(add_turn(rotation, 0, yaw));
+    return mem::guarded_store(address, &turned, sizeof(turned));
+}
+
 void* profile_camera(void* root) {
     if (g_camera_path.empty()) return main_camera();
     void* camera = g_camera_path.read_object(g_runtime, root);
     return g_runtime.alive(camera) ? camera : nullptr;
 }
 
-// A candidate for ObjectType: its paths reach their values, and its camera exists if the profile names one.
+// The first of a profile's conditions that doesn't hold, or "" when they all do (or none is set). One that can't be read
+// is false.
+std::string failed_condition(const std::vector<LookCondition>& conditions, std::vector<ManagedPath>& paths, void* root) {
+    for (size_t i = 0; i < paths.size(); ++i) {
+        bool value = false;
+        const LookCondition& c = conditions[i];
+        const bool read = paths[i].read_bool(g_runtime, root, value);
+        if (read && value != c.negate) continue;
+        std::string text = c.negate ? "!" : "";
+        for (const std::string& part : c.path) text += (text.size() > (c.negate ? 1u : 0u) ? "." : "") + part;
+        return text + (read ? " is false" : " can't be read");
+    }
+    return {};
+}
+
+// A candidate for ObjectType: its paths reach their values, ObjectCondition= holds, and its camera exists if the profile names one.
 bool main_object_valid(void* object) {
+    if (!failed_condition(g_profile.object_condition, g_object_paths, object).empty()) return false;
     Axes axes;
     if (!g_profile.path.empty()) {
         if (!pair_addresses(object, axes)) return false;
@@ -413,7 +469,7 @@ bool main_object_valid(void* object) {
         if (!pitch) return false;
         if (g_profile.yaw_parent == 0 && g_profile.yaw_object_type.empty()) {
             const bool yaw = g_profile.yaw_on_object() ? object_transform(g_yaw_object_path, object) != nullptr
-                                                       : float_address(g_yaw_path, object, axes.yaw);
+                                                       : yaw_address(object, axes.yaw);
             if (!yaw) return false;
         }
     }
@@ -423,21 +479,7 @@ bool main_object_valid(void* object) {
 bool yaw_object_valid(void* object) {
     if (g_profile.yaw_on_object()) return object_transform(g_yaw_object_path, object) != nullptr;
     uintptr_t address = 0;
-    return float_address(g_yaw_path, object, address);
-}
-
-// Look=: the first condition that doesn't hold, or "" when they all do (or none is set). One that can't be read is false.
-std::string look_blocked(void* root) {
-    for (size_t i = 0; i < g_look_paths.size(); ++i) {
-        bool value = false;
-        const LookCondition& c = g_profile.look[i];
-        const bool read = g_look_paths[i].read_bool(g_runtime, root, value);
-        if (read && value != c.negate) continue;
-        std::string text = c.negate ? "!" : "";
-        for (const std::string& part : c.path) text += (text.size() > (c.negate ? 1u : 0u) ? "." : "") + part;
-        return text + (read ? " is false" : " can't be read");
-    }
-    return {};
+    return yaw_address(object, address);
 }
 
 // --- The checks on the generic view ---
@@ -538,8 +580,7 @@ public:
         const Backend backend = g_runtime.initialize();
         if (backend == Backend::Failed) {
             tell_once(told_runtime_, "unity: the runtime's exports can't be used: gyro as right stick",
-                      L"Gyro4All: this game's Unity runtime can't be read, so the gyro goes to the right stick.\n"
-                      L"Please report it with Gyro4All\\Gyro4All.log.");
+                      notice::text<notice::Id::UnityRuntimeUnreadable>());
             return blind(f, "no Unity runtime");
         }
         if (backend == Backend::Waiting) {
@@ -558,8 +599,7 @@ public:
         pitch_body_ = yaw_object_body_ = nullptr;
         look_off_ = false;
         if (profile) {
-            // The yaw's own root: a float or an object of YawObjectType; YawParent hangs from the camera instead.
-            const bool yaw_float = g_profile.yaw_parent == 0 && !g_profile.yaw_on_object();
+            const bool yaw_field = g_profile.yaw_parent == 0 && !g_profile.yaw_on_object();
             root_ = g_main_object.get(main_object_valid);
             yaw_root_ = g_profile.yaw_parent > 0 || g_profile.yaw_object_type.empty() ? root_ : g_yaw_object.get(yaw_object_valid);
             axes_ = {};
@@ -570,12 +610,12 @@ public:
             } else if (found) {
                 found = g_profile.pitch_on_object() ? (pitch_body_ = object_transform(g_pitch_object_path, root_)) != nullptr
                                                     : float_address(g_pitch_path, root_, axes_.pitch);
-                if (found && yaw_float) found = float_address(g_yaw_path, yaw_root_, axes_.yaw);
+                if (found && yaw_field) found = yaw_address(yaw_root_, axes_.yaw);
                 if (found && g_profile.yaw_on_object())
                     found = (yaw_object_body_ = object_transform(g_yaw_object_path, yaw_root_)) != nullptr;
             }
             state_pitch_ = state_yaw_ = 0;
-            if (!found || !read_pitch(state_pitch_) || (yaw_float && !read_axis(axes_.yaw, g_profile.yaw_per_degree, state_yaw_))) {
+            if (!found || !read_pitch(state_pitch_) || (yaw_field && !read_yaw(axes_.yaw, state_yaw_))) {
                 lose_camera();
                 return f;
             }
@@ -647,7 +687,7 @@ public:
             if (g_follow.ignored) return blind(f, "camera rewrites Transform (gyro as right stick)");
         } else {
             // Look=: the game's own "can look" state (menus, dialogue, cutscenes), on top of pause and cursor.
-            const std::string blocked = look_blocked(root_);
+            const std::string blocked = failed_condition(g_profile.look, g_look_paths, root_);
             look_off_ = !blocked.empty();
             if (blocked != told_look_) {
                 log("unity: gameplay view %s", blocked.empty() ? "on (Look= holds)" : ("off: " + blocked).c_str());
@@ -696,14 +736,13 @@ public:
     bool apply(double pitch, double yaw) override {
         if (g_profile.enabled()) {
             if (look_off_) return false;
-            double current_pitch = 0, current_yaw = 0;
+            double current_pitch = 0;
             if (!pitch_body_ && (!read_axis(axes_.pitch, g_profile.pitch_per_degree, current_pitch) ||
                                  !write_axis(axes_.pitch, g_profile.pitch_per_degree, current_pitch + pitch)))
                 return false;
             if (yaw_body_) {
                 if (!turn_body(yaw)) return false;
-            } else if (!read_axis(axes_.yaw, g_profile.yaw_per_degree, current_yaw) ||
-                       !write_axis(axes_.yaw, g_profile.yaw_per_degree, current_yaw + yaw)) {
+            } else if (!turn_yaw_field(axes_.yaw, yaw)) {
                 return false;
             }
             // PitchObject=: after the yaw, which it may hang from (it is read again, so its world pitch turns locally).
@@ -737,7 +776,7 @@ public:
                 if (!camera_) return false;
                 yaw = unity::view_angles(rotation_).yaw;
             }
-            else if (!read_axis(axes_.yaw, g_profile.yaw_per_degree, yaw)) return false;
+            else if (!read_yaw(axes_.yaw, yaw)) return false;
             camera = reinterpret_cast<uintptr_t>(root_);
             return true;
         }
@@ -779,8 +818,8 @@ public:
         return true;
     }
 
-    void after_frame(double gyro_deg) override {
-        const double gyro_yaw = gyro_deg > 0 ? std::abs(last_write_yaw_) : 0;
+    void after_frame(double gyro_deg, double follow_share) override {
+        const double gyro_yaw = gyro_deg > 0 ? std::abs(last_write_yaw_) * follow_share : 0;
         last_write_yaw_ = 0;
         const bool judge = gameplay_ && (!probe_active() || probe_watching_quietly());
         const bool profile = g_profile.enabled();
@@ -812,6 +851,8 @@ private:
         g_yaw_object_path = ManagedPath(g_profile.yaw_object);
         g_zoom_path = ManagedPath(g_profile.zoom_reference);
         g_look_paths.clear();
+        g_object_paths.clear();
+        for (const LookCondition& c : g_profile.object_condition) g_object_paths.emplace_back(c.path);
         for (const LookCondition& c : g_profile.look) g_look_paths.emplace_back(c.path);
         told_look_.clear();
         zoom_vote_.reset();
@@ -822,10 +863,11 @@ private:
                                                              : fov_axis_name(g_profile.zoom_axis));
         pitch_body_ = yaw_object_body_ = nullptr;
         look_off_ = false;
-        if (g_profile.enabled() && (g_profile.pitch_on_object() || g_profile.yaw_on_object() || !g_profile.look.empty()))
+        if (g_profile.enabled() && (g_profile.pitch_on_object() || g_profile.yaw_on_object() || g_profile.yaw_quaternion || !g_profile.look.empty()))
             log("unity: profile: pitch %s, yaw %s, %zu Look= condition(s)",
                 g_profile.pitch_on_object() ? "on PitchObject's Transform" : "a float",
-                g_profile.yaw_on_object() ? "on YawObject's Transform" : g_profile.yaw_parent > 0 ? "on YawParent" : "a float",
+                g_profile.yaw_on_object() ? "on YawObject's Transform" : g_profile.yaw_parent > 0 ? "on YawParent" :
+                g_profile.yaw_quaternion ? "on YawQuaternionPath" : "a float",
                 g_profile.look.size());
         g_pair_class = nullptr;
         g_main_object.reset(g_profile.object_type, g_profile.object_name);
@@ -869,7 +911,7 @@ private:
         return axis == FovAxis::Vertical ? raw : 0;
     }
 
-    static void tell_once(bool& told, const char* line, const wchar_t* notice) {
+    static void tell_once(bool& told, const char* line, const std::wstring& notice) {
         if (told) return;
         told = true;
         log("%s", line);
@@ -987,8 +1029,8 @@ private:
                                                              : yaw_class + " " + join_path(g_profile.yaw_path);
         log("unity: the camera turned with the stick or mouse but %s didn't: it isn't the look state, looking again", what.c_str());
         const std::wstring& path = settings::profile_path();
-        for (const wchar_t* key : {L"ObjectType", L"YawObjectType", L"ObjectName", L"YawObjectName", L"CameraField", L"PitchPath", L"YawPath", L"PitchPerDegree",
-                                   L"YawPerDegree", L"YawParent", L"PitchTransform", L"PitchObject", L"YawObject", L"YawFromCamera",
+        for (const wchar_t* key : {L"ObjectType", L"YawObjectType", L"ObjectName", L"YawObjectName", L"ObjectCondition", L"CameraField", L"PitchPath", L"YawPath", L"PitchPerDegree",
+                                   L"YawPerDegree", L"YawQuaternionPath", L"YawParent", L"PitchTransform", L"PitchObject", L"YawObject", L"YawFromCamera",
                                    L"Source"})
             WritePrivateProfileStringW(L"Unity", key, nullptr, path.c_str());
         std::string list = settings::profile_string(L"Unity", L"Rejected");
@@ -1053,9 +1095,7 @@ private:
                 log("unity: the gyro turned the profile's values by %.0f degrees but its camera moved only %.0f: the profile "
                     "may be outdated",
                     applied, moved);
-                notify::show(L"Gyro4All: the camera doesn't follow this game's profile, which may be outdated.\nTo find the "
-                             L"camera again, press the probe key (Ctrl+F7) or set Probe=1 in Gyro4All\\Gyro4All.ini.",
-                             15);
+                notify::show(notice::text<notice::Id::UnityProfileNotFollowed>(), 15);
             }
         } else {
             if (w.ignored_windows >= 3 && !w.ignored) {
@@ -1064,9 +1104,7 @@ private:
                     "as right stick",
                     applied, moved);
                 if (!probe_request_auto(g_runtime, "the game rewrites the camera's Transform") && !probe_watching_quietly())
-                    notify::show(L"Gyro4All: the game keeps rebuilding this camera, so the gyro goes to the right stick.\nTo "
-                                 L"find the real camera, press the probe key (Ctrl+F7) or set Probe=1 in Gyro4All\\Gyro4All.ini.",
-                                 15);
+                    notify::show(notice::text<notice::Id::UnityCameraRebuilt>(), 15);
             }
             // Look input the game can see, and the game doesn't turn the camera for it: a fixed scene camera.
             if (w.idle_ms >= 200) w.idle_rate = w.idle / (double(w.idle_ms) / 1000);
@@ -1086,10 +1124,8 @@ private:
                                                       : "the camera answers look input again: the gyro turns it");
                 if (notices_left_ > 0) {
                     --notices_left_;
-                    notify::show(g_aim.unresponsive()
-                                     ? L"Gyro4All: this camera doesn't turn with the stick or mouse (a fixed scene camera), so "
-                                       L"the gyro stays off it.\nTurning the camera with the stick or mouse brings the gyro back."
-                                     : L"Gyro4All: the camera answers the stick or mouse again: the gyro turns it.",
+                    notify::show(g_aim.unresponsive() ? notice::text<notice::Id::UnityFixedCamera>()
+                                                     : notice::text<notice::Id::UnityCameraBack>(),
                                  g_aim.unresponsive() ? 10 : 5);
                 }
             }
@@ -1108,9 +1144,7 @@ private:
         if (told_no_mouse_look_ || now - no_mouse_look_since_ < 5000) return;
         told_no_mouse_look_ = true;
         log("unity: the cursor is hidden but not locked: the game has no mouse look here, so the gyro stays off this camera");
-        notify::show(L"Gyro4All: this game doesn't capture the mouse here, so the gyro stays off this camera.\nIf the camera "
-                     L"should turn, press the probe key (Ctrl+F7) to find it.",
-                     10);
+        notify::show(notice::text<notice::Id::UnityNoMouseCapture>(), 10);
     }
 
     // The camera is written only while it is still and the player isn't turning it, so the blind stick's turn can't look
@@ -1137,8 +1171,7 @@ private:
         if (!first_frame_) first_frame_ = now;
         if (now - first_frame_ >= 60000)
             tell_once(told_runtime_, "unity: no Mono or IL2CPP runtime after 60 s: the gyro can't turn the camera. Please report the game with this log.",
-                      L"Gyro4All: this game's Unity runtime wasn't found, so the gyro can't turn the camera.\n"
-                      L"Please report it with Gyro4All\\Gyro4All.log.");
+                      notice::text<notice::Id::UnityRuntimeMissing>());
     }
 
     // No camera (or no profile object) for a long time, the game focused: loading screens don't last this long.
@@ -1148,14 +1181,10 @@ private:
         told_missing_ = true;
         if (g_profile.enabled()) {
             log("unity: the profile's object %s hasn't appeared in 90 s: the gyro can't turn the camera until it does", g_profile.object_type.c_str());
-            notify::show(L"Gyro4All: this game's profile hasn't found its camera yet (ignore this in menus).\nIf you are "
-                         L"playing, it may be outdated: press the probe key (Ctrl+F7) to find the camera again.",
-                         15);
+            notify::show(notice::text<notice::Id::UnityProfileNoCamera>(), 15);
         } else {
             log("unity: no Camera.main for 90 s: the gyro can't turn the camera until there is one");
-            notify::show(L"Gyro4All: no main camera found yet (ignore this in menus).\nIf you are playing, press the probe "
-                         L"key (Ctrl+F7) to look for the camera.",
-                         15);
+            notify::show(notice::text<notice::Id::UnityNoMainCamera>(), 15);
         }
     }
 

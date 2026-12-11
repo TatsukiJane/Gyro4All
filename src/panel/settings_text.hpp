@@ -25,6 +25,8 @@ enum class Text : uint16_t {
     Buttons,
     GyroOffHelp,
     GyroOffHint,
+    GyroOffHold,
+    GyroOffHoldHelp,
     SecControllerEmulation,
     XInputLabel,
     XInputHelp,
@@ -35,6 +37,8 @@ enum class Text : uint16_t {
     NintendoHelp,
     TouchpadBack,
     TouchpadBackHelp,
+    DualSenseAsDs4,
+    DualSenseAsDs4Help,
     SecFlickStick,
     NativeFlick,
     NativeFlickHelp,
@@ -136,29 +140,29 @@ inline constexpr Row kRows[] = {
       "Giroscópio desligado ao segurar"}},
     {Text::Buttons, {"Buttons", "Boutons", "Tasten", "Botones", "Pulsanti", "Botões"}},
     {Text::GyroOffHelp,
-     {"held over 200 ms, the gyro stops turning the camera until they are released\n"
+     {"held for the hold time below, the gyro stops turning the camera until they are released\n"
       "(a weapon wheel the game opens on a held button). A short press (switching weapons) doesn't stop it.\n"
       "Names: LT RT LB RB LS RS A B X Y (or L2 R2 L1 R1 L3 R3 Cross Circle Square Triangle), Back Start\n"
       "Up Down Left Right Touchpad. Applies on save.",
-      "maintenus plus de 200 ms, le gyro cesse de tourner la caméra jusqu'à leur relâchement\n"
+      "maintenus pendant la durée d'appui ci-dessous, le gyro cesse de tourner la caméra jusqu'à leur relâchement\n"
       "(une roue d'armes que le jeu ouvre sur un bouton maintenu). Un appui bref (changer d'arme) ne l'arrête pas.\n"
       "Noms : LT RT LB RB LS RS A B X Y (ou L2 R2 L1 R1 L3 R3 Cross Circle Square Triangle), Back Start\n"
       "Up Down Left Right Touchpad. Appliqué à l'enregistrement.",
-      "länger als 200 ms gehalten, dreht das Gyro die Kamera nicht mehr, bis sie losgelassen werden\n"
+      "für die Haltezeit unten gehalten, dreht das Gyro die Kamera nicht mehr, bis sie losgelassen werden\n"
       "(ein Waffenrad, das das Spiel bei gehaltener Taste öffnet). Kurzes Drücken (Waffenwechsel) stoppt es nicht.\n"
       "Namen: LT RT LB RB LS RS A B X Y (oder L2 R2 L1 R1 L3 R3 Cross Circle Square Triangle), Back Start\n"
       "Up Down Left Right Touchpad. Wird beim Speichern übernommen.",
-      "mantenidos más de 200 ms, el giroscopio deja de girar la cámara hasta que los sueltes\n"
+      "mantenidos durante el tiempo indicado abajo, el giroscopio deja de girar la cámara hasta que los sueltes\n"
       "(una rueda de armas que el juego abre al mantener un botón). Una pulsación corta (cambiar de arma) no lo "
       "detiene.\n"
       "Nombres: LT RT LB RB LS RS A B X Y (o L2 R2 L1 R1 L3 R3 Cross Circle Square Triangle), Back Start\n"
       "Up Down Left Right Touchpad. Se aplica al guardar.",
-      "tenuti premuti oltre 200 ms, il giroscopio smette di girare la visuale finché non vengono rilasciati\n"
+      "tenuti premuti per il tempo indicato sotto, il giroscopio smette di girare la visuale finché non vengono rilasciati\n"
       "(una ruota delle armi che il gioco apre tenendo premuto un pulsante). Una pressione breve (cambio arma) non "
       "lo ferma.\n"
       "Nomi: LT RT LB RB LS RS A B X Y (o L2 R2 L1 R1 L3 R3 Cross Circle Square Triangle), Back Start\n"
       "Up Down Left Right Touchpad. Si applica al salvataggio.",
-      "segurados por mais de 200 ms, o giroscópio para de girar a câmera até serem soltos\n"
+      "segurados pelo tempo indicado abaixo, o giroscópio para de girar a câmera até serem soltos\n"
       "(uma roda de armas que o jogo abre ao segurar um botão). Um toque curto (trocar de arma) não o interrompe.\n"
       "Nomes: LT RT LB RB LS RS A B X Y (ou L2 R2 L1 R1 L3 R3 Cross Circle Square Triangle), Back Start\n"
       "Up Down Left Right Touchpad. Aplicado ao salvar."}},
@@ -166,6 +170,18 @@ inline constexpr Row kRows[] = {
      {"Comma-separated (e.g. Triangle)", "Séparés par des virgules (ex. Triangle)", "Kommagetrennt (z. B. Triangle)",
       "Separados por comas (p. ej., Triangle)", "Separati da virgole (es. Triangle)",
       "Separados por vírgula (ex.: Triangle)"}},
+    {Text::GyroOffHold,
+     {"Hold time (ms)", "Durée d'appui (ms)", "Haltezeit (ms)", "Tiempo de pulsación (ms)", "Tempo di pressione (ms)",
+      "Tempo de pressão (ms)"}},
+    {Text::GyroOffHoldHelp,
+     {"how long a button must be held before the gyro stops.\n0 = at once. Applies on save.",
+      "durée pendant laquelle un bouton doit être maintenu avant que le gyro s'arrête.\n0 = aussitôt. Appliqué à "
+      "l'enregistrement.",
+      "wie lange eine Taste gehalten werden muss, bevor das Gyro stoppt.\n0 = sofort. Wird beim Speichern übernommen.",
+      "cuánto hay que mantener un botón antes de que el giroscopio se detenga.\n0 = al instante. Se aplica al guardar.",
+      "per quanto tempo tenere premuto un pulsante prima che il giroscopio si fermi.\n0 = subito. Si applica al "
+      "salvataggio.",
+      "por quanto tempo um botão deve ser segurado antes de o giroscópio parar.\n0 = na hora. Aplicado ao salvar."}},
 
     {Text::SecControllerEmulation,
      {"Controller emulation", "Émulation de manette", "Controller-Emulation", "Emulación de mando",
@@ -216,6 +232,17 @@ inline constexpr Row kRows[] = {
       "el clic del panel táctil del DualSense actúa como el botón Create/View.",
       "il clic del touchpad del DualSense funziona come il pulsante Create/View.",
       "o clique do touchpad do DualSense funciona como o botão Create/View."}},
+    {Text::DualSenseAsDs4,
+     {"Show the DualSense to the game as a DualShock 4", "Présenter la DualSense au jeu comme une DualShock 4",
+      "DualSense dem Spiel als DualShock 4 zeigen", "Mostrar el DualSense al juego como un DualShock 4",
+      "Mostra il DualSense al gioco come un DualShock 4", "Mostrar o DualSense ao jogo como um DualShock 4"}},
+    {Text::DualSenseAsDs4Help,
+     {"for games that support the DualShock 4 but not the DualSense. The game's profile may set it.",
+      "pour les jeux qui gèrent la DualShock 4 mais pas la DualSense. Le profil du jeu peut le définir.",
+      "für Spiele, die den DualShock 4 unterstützen, aber nicht den DualSense. Das Spielprofil kann es setzen.",
+      "para juegos que admiten el DualShock 4 pero no el DualSense. El perfil del juego puede fijarlo.",
+      "per i giochi che supportano il DualShock 4 ma non il DualSense. Il profilo del gioco può impostarlo.",
+      "para jogos que suportam o DualShock 4 mas não o DualSense. O perfil do jogo pode defini-lo."}},
 
     {Text::SecFlickStick, {"Flick stick", "Flick stick", "Flick Stick", "Flick stick", "Flick stick", "Flick stick"}},
     {Text::NativeFlick,
