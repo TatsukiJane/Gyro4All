@@ -102,6 +102,73 @@ or gyro to stick.
   - **8BitDo Ultimate 2 Wireless** (user): works in D-input and Switch modes with Steam Input on for the game. In D-input
     mode the user thinks Steam Input is needed (not tested without it). The log shows the pad reopened a few times when
     the mode changed (motion source 0/1/2), each time with its saved calibration loaded again.
+- 2026-12-11 **Steam Deck under Proton (Resident Evil 2, `version.dll`, Steam Input on, no `PROTON_ENABLE_HIDRAW`): no
+  gyro, and Steam Input's mouse can't be told from a real one.** SDL inside the game sees only Steam's virtual pad (GUID
+  `...ff11...`, 28DE:11FF, 11 buttons, no sensors), reported as `28DE:1205` and named
+  `#SettingsController_SteamController` from `SteamVirtualGamepadInfo`. GyroLib then shows "Steam Controller" and
+  disables the activation row (no endpoint with a gyro); the game's `SteamAPI_SteamInput_v002` reports no controllers,
+  so the Steam Input reader has nothing either. The Deck's own controller (28DE:1205) stays hidden by winebus (Steam
+  lists it in `SDL_GAMECONTROLLER_IGNORE_DEVICES`); GyroLib's isolated sensor reader clears that hint only for its own
+  SDL, not for winebus, so it needs `PROTON_ENABLE_HIDRAW=0x28DE/0x1205 SDL_GAMECONTROLLER_IGNORE_DEVICES=` at launch
+  (not yet tested). `MouseLog=1`: Steam's gyro/trackpad mouse arrives as hardware motion (0 `LLMHF_INJECTED` moves,
+  thousands of hardware ones) and Raw Input packets from device `VID_845E&PID_0001`, Wine's single mouse device, where
+  every X11 pointer merges. `steammouse.cpp`'s Block/Convert (injected motion, device-less Raw Input packets) drop
+  nothing there, and the game switches to keyboard and mouse glyphs. Wine mode added (`host::under_wine()`, shared
+  with the #149 overlay check): under Wine, Block/Convert take every relative motion (low-level hook: any
+  `WM_MOUSEMOVE`, not only injected; Raw Input and WM_INPUT: packets with a device too; absolute packets, buttons and
+  wheel still pass), so a physical mouse is blocked or converted too. Still only while the game window is in front
+  (foreground check in the hook, the Raw Input reads and the 150 ms lease), and never while a panel has the mouse
+  (`panel_mouse`): there the physical mouse and the trackpad drive the panel's cursor, the panel's own filter keeping
+  them from the game. The Steam overlay check stays off under Wine; in the same session the game's window lost the
+  focus to `explorer.exe` (`#32769`) and the Steam mouse passed through, so a Steam overlay that takes the focus
+  releases it. Not yet tested in game.
+  With `PROTON_ENABLE_HIDRAW=0x28DE/0x1205 SDL_GAMECONTROLLER_IGNORE_DEVICES=` the Deck's controller reaches the game,
+  and GyroLib's own SDL opens it too ("Steam Deck", SDL's `SDL_hidapi_steamdeck.c`, with gyro) as a controller apart from
+  Steam's virtual pad ("Steam Controller", no sensors): with the Deck selected GyroLib hides the Steam Input mouse row
+  (not under Steam Input) and `steammouse.cpp` passes through. Its gyro data stops when the Steam layout's gyro is
+  "None": SDL's Deck driver never sets `SETTING_IMU_MODE` (`SetSensorsEnabled`: "sensors are enabled by default",
+  unchanged upstream), so the IMU is likely off while Steam's layout doesn't use it; a gyro binding behind an
+  activator keeps it on. Hiding the Deck from GyroLib's SDL (a rebuilt `SDL_GAMECONTROLLER_IGNORE_DEVICES` from
+  `SteamVirtualGamepadInfo`) changes nothing, tried and removed: SDL's `SDL_ShouldIgnoreGamepad` (SDL_gamepad.c)
+  returns before the ignore list when `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD` is set (Steam sets it, logged
+  by `log_wine_environment()`) and SDL runs under Wine. GyroLib's own SDL opens the Deck (log: `Valve controller
+  28DE:1205, 20 raw buttons`, plus the virtual pad's 11), so the isolated reader never pairs it and the Deck's gyro
+  reaches GyroLib (250 samples/s) as a plain SDL controller without a Steam handle, listed next to "Steam Controller"
+  (the virtual pad, no sensors). Two side effects of `PROTON_ENABLE_HIDRAW`: the Deck then shows as a second real
+  XInput controller (`real XInput controllers in slots 0x3`, was 0x1), and the game reads it with Wine's default
+  layout, not the layout of Steam Input (a Nintendo layout is not applied).
+  Steam Input mouse row and one entry for the Deck: `join_steam_deck_with_virtual_pad()` (host.cpp, Wine only, every
+  500 ms, only when there is exactly one 28DE:1205 pad without a Steam handle and one with it) calls
+  `gl_associate_endpoint` on the virtual pad's endpoint with the Deck's physical identity, so both are one controller:
+  the Deck's gyro and buttons, the virtual pad's Steam Input flag (the row). GyroLib's SDL keeps a host association when
+  it refreshes its pads (sdl.cpp copies the endpoint's `physical_id` back). A first try only set
+  `gl_set_endpoint_steam_input` on the Deck's endpoint: GyroLib's SDL clears it at every 500 ms metadata refresh
+  (`gl_sdl_poll`), so the row flickered. With the join the panel showed one entry and the row, but `steammouse.cpp`
+  still passed through ("the controller isn't under Steam Input"): it asked the selected SDL pad (`find_pad`, now the
+  Deck's physical one, first of the group) for a Steam handle. `Frame::group_steam` (host.cpp
+  `selected_group_under_steam_input`) says a pad of the selected group has one. Tested on the Deck: one entry, a stable
+  Steam Input mouse row, Block and Convert work. With the hidraw route the game polls two real XInput slots:
+  0 = Steam's virtual pad (carries the game layout's remaps, rear buttons included) and 1 = the raw Deck. A temporary
+  slot diagnostic (removed) showed both. A button swap set globally in Steam (A/B) is undone by a game layout that maps
+  A to A, so it has to be set in the game's own layout; then the remaps reach the game and no XInput slot filter is
+  needed.
+
+- 2026-12-11 **GyroLib pinned to `14824a7` (fork branch `sdl-hidapi-wine-interface-number`, for a pull request to
+  GyroLib): SDL's HID interface-number fix for Wine, backported to SDL 3.4.22.** SDL issue libsdl-org/SDL#16933, fixed
+  upstream by `2784dd35` ("Provide the HID device interface number under Wine", SDL 3.6.0, not in `release-3.4.x`).
+  `src/hidapi/windows/hid.c` reads the interface number (`&MI_xx`) only on a detected USB bus, found from the parent's
+  compatible IDs; under Wine older than 11.16 (Proton 11) the parent is `WINEBUS\...`, the bus `HID_API_BUS_UNKNOWN`,
+  the interface number stays -1, and `HIDAPI_DriverSteamTriton_IsSupportedDevice()` (puck: interfaces 2-5 only) rejects
+  the Steam Controller (2026) wireless puck: no gyro under Proton. The fix reads `&MI_` from the device path for
+  `HID_API_BUS_UNKNOWN`. In the fork: `third_party/patches/SDL3-hidapi-wine-interface-number-upstream.patch` (the
+  upstream commit verbatim), fifth in `tools/build_sdl.ps1`'s `$gyroPatches` (so also in our x86 SDL build), installed
+  with the other SDL changes, `SDL3-3.4.22-gyrolib` rebuilt (MSVC 14.52). It adds no ASCII literal, so
+  `bundled_sdl_patches` can't check it. Open point: upstream matches `&MI_` case-sensitively; the patch a user tested
+  under Proton (with `PROTON_ENABLE_HIDRAW` and an empty `SDL_GAMECONTROLLER_IGNORE_DEVICES`) upper-cased the path
+  first. Builds (x64, x86; GyroLib 51/49 tests, Gyro4All unit tests pass); not yet run under Proton.
+  - `tools/build-gyrolib-x86.sh`: `fresh_build_dir` also drops a build folder whose compiler is gone (a Visual Studio
+    update replaced MSVC 14.51 by 14.52 and the cached SDL build failed with "is not a full path to an existing compiler
+    tool"); the Visual Studio generator keeps that path in `CMakeFiles/<version>/CMakeCCompiler.cmake`.
 
 - 2026-12-10 **Wine/Proton: 1.14.0 aborts the game about 1 s after GyroLib starts (issue #149); the Steam overlay check is
   now off under Wine.** `host::steam_overlay_open()` (`core/host.cpp`, new in 1.14.0) finds `GameOverlayRenderer64.dll`
@@ -177,6 +244,15 @@ or gyro to stick.
     read 55.52 at rest and 30.2 at one status line, but the reference became 60.0 (the widest seen: the FOV reaches 60
     for moments, e.g. running), so at rest the gyro was x0.912. Now the reference is the widest FOV held for 2 s (logged
     `rdr: unzoomed FOV`).
+  - **A log from another install** (`E:\Games\Red Dead Redemption`, import-table hooks since the loader is `winmm.dll`,
+    a Steam Controller under Steam Input; same exe: FOV 55.517 and 30.248, the vtable slot check passed): the whole
+    session `0 turned`, `gyro enabled=0`: `rdr: weapon wheel open` right at load and never closed, so `exe+0x7b273df`
+    is not 0 without the wheel there (it lies in the static arena, whose layout isn't the same in every install).
+    Also `rdr: unzoomed FOV 60.00`: the menus hold 60 for over 2 s, so the widest-held reference was 60 (x0.91 on foot).
+    Fixed: the gate counts only 0xff and a flag "open" for over 30 s is ignored (logged); the byte's value is logged on
+    every change; the reference is the FOV the camera spent most time at. A sturdier wheel signal is still to find (one
+    that doesn't live in the arena). It also counts only after the byte has been seen at 0 (a flag at 0xff since the load is
+    ignored at once, logged), so the gyro isn't off for the first 30 s in such an install.
 
 - 2026-12-10 **New engine module `src/engines/kinetica/` (God of War 2018). Builds; not yet run in game.**
   - Detected by the exe name `GoW.exe` (listed right after Insomniac). Finds `gCameraBlender` by the code that loads it
