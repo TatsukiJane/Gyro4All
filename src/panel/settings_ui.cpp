@@ -544,16 +544,8 @@ void weapons_off() {
 void widgets(float s) {
     // Defaults (the fallbacks) are StickCamera::Settings' own and the shipped Gyro4All.ini defaults, so a slider
     // shows exactly what the game runs with when the INI has no value.
-    section(tr(Text::SecGyroOff), s);
-    ImGui::AlignTextToFramePadding();
-    ImGui::Text("%s", tr(Text::Buttons));
-    help(keyed("GyroOffButtons", Text::GyroOffHelp));
-    ImGui::SameLine();
-    text_setting("GyroOffButtons", tr(Text::GyroOffHint));
-    slider_int(tr(Text::GyroOffHold), "GyroOffHoldMs", 0, 2000, 200);
-    tip(keyed("GyroOffHoldMs", Text::GyroOffHoldHelp));
-
-    // Gyro by situation: aiming (the engine's, else LT), the persons the engine reported this session, the weapons.
+    // Gyro by situation first (the switches changed most often): aiming (the engine's, else LT), the persons the
+    // engine reported this session, the weapons.
     section(tr(Text::SecGyroWhen), s);
     checkbox(Text::WhileAiming, "GyroAiming", 1);
     tip(keyed("GyroAiming", Text::GyroWhenHelp));
@@ -570,6 +562,15 @@ void widgets(float s) {
         tip(keyed("GyroThirdPerson", Text::GyroWhenHelp));
     }
     weapons_off();
+
+    section(tr(Text::SecGyroOff), s);
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%s", tr(Text::Buttons));
+    help(keyed("GyroOffButtons", Text::GyroOffHelp));
+    ImGui::SameLine();
+    text_setting("GyroOffButtons", tr(Text::GyroOffHint));
+    slider_int(tr(Text::GyroOffHold), "GyroOffHoldMs", 0, 2000, 200);
+    tip(keyed("GyroOffHoldMs", Text::GyroOffHoldHelp));
 
     section(tr(Text::SecControllerEmulation), s);
     ImGui::AlignTextToFramePadding();
