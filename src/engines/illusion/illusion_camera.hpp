@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numbers>
+#include <string>
 
 namespace gyro4all::illusion {
 
@@ -14,6 +15,19 @@ inline bool is_aim_mode(uint32_t mode) { return mode <= 12 && (mode >= 9 || (mod
 // The modes whose settled FOV is the unzoomed reference: not the aiming ones, and not Sprint, which widens the FOV
 // while running (seen: 96.5 against 80.7 horizontal).
 inline bool is_reference_mode(uint32_t mode) { return !is_aim_mode(mode) && mode != 8; }
+
+// The player's weapon by the name its inventory item keeps (32 bytes from the item's +4, e.g. "Colt 1911",
+// "Remington 870"; seen in game). Empty hands are "Prazdne ruce" (Czech): "Fists". Empty: not a printable name.
+// The name GyroOffWeapons= uses.
+inline std::string weapon_name(const char (&raw)[32]) {
+    std::string name;
+    for (char c : raw) {
+        if (!c) break;
+        if (c < 0x20 || c > 0x7e) return {};
+        name += c;
+    }
+    return name == "Prazdne ruce" ? "Fists" : name;
+}
 
 // An angle in radians to [-pi, pi], as the game keeps its yaw.
 inline float wrap_pi(float radians) {

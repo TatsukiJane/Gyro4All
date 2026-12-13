@@ -2,6 +2,7 @@
 
 #include "com.hpp"
 #include "hooks.hpp"
+#include "host.hpp"
 #include "log.hpp"
 #include "mem.hpp"
 #include "panel_gl.hpp"
@@ -52,6 +53,13 @@ std::wstring widen(const char* utf8) {
 uint32_t settings_get(const char* key, char* out, uint32_t out_size) {
     if (!out || !out_size) return 0;
     out[0] = '\0';
+    if (key && key[0] == '@') {  // what the window lists, not a setting
+        const std::string info = host::situation_info(key);
+        const size_t n = std::min<size_t>(info.size(), out_size - 1);
+        std::memcpy(out, info.data(), n);
+        out[n] = '\0';
+        return info.empty() ? 0 : 1;
+    }
     const std::wstring wkey = widen(key);
     std::wstring value;
     if (!settings::read(settings::profile_path(), wkey.c_str(), value) &&

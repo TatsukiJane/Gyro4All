@@ -1,6 +1,7 @@
 #pragma once
 // Small helpers shared by the core and the engine modules.
 #include <cmath>
+#include <string.h>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,13 @@ inline std::vector<std::string> split(const std::string& text, char sep) {
         start = end + 1;
     }
     return out;
+}
+
+// Whether the list names this item, ignoring case (ASCII), e.g. a weapon in GyroOffWeapons=.
+inline bool list_has(const std::vector<std::string>& list, const std::string& item) {
+    for (const std::string& entry : list)
+        if (entry.size() == item.size() && _strnicmp(entry.c_str(), item.c_str(), item.size()) == 0) return true;
+    return false;
 }
 
 // An angle in degrees, wrapped to [-180, 180].

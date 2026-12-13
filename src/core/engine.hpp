@@ -44,6 +44,12 @@ struct EngineFrame {
     // 0 = view_id itself.
     uint32_t base_view_id = 0;
     std::string target;    // what the camera looks at (e.g. its class), for the log
+    // The weapon in the player's hands, by the name GyroOffWeapons= uses (empty: not known, or the engine can't tell).
+    std::string weapon;
+    // For GyroAiming= & co (gyro_when.hpp): whether the player aims (1, 0; -1 = the engine can't tell: LT held counts),
+    // and the camera's person (1 first, 3 third, 0 = can't tell).
+    int aiming = -1;
+    int person = 0;
     // The engine has no hook for this game's camera at all (no camera model fits it): the gyro then always goes to the
     // game as right-stick input (the stick fallback, blind: no angles to learn from, no camera writes). Report the
     // default view (view_id 1, in_game) with it, so the gyro's gate (focus, pause, cursor) and GyroLib's view still

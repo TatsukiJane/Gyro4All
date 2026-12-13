@@ -5,6 +5,50 @@ or gyro to stick.
 
 ## Findings
 
+- 2026-12-13 **Gyro by situation in the F10 settings window, aiming and person switches** (branch
+  `weapon-gyro-rules`). `GyroAiming=` / `GyroNotAiming=` / `GyroFirstPerson=` / `GyroThirdPerson=` (default 1,
+  rule in `core/gyro_when.hpp`); `EngineFrame::aiming` (-1 = the engine can't tell: LT held counts) and `person`
+  (0/1/3). Mafia II: person 3, aiming from the player camera's mode (`is_aim_mode`), not in cover (LT there). The F10
+  window gets what the host saw through the settings get with `@` keys (`@SeenWeapons`, `@SeenPersons`,
+  `@EngineAim`; no ABI change) and shows a checkbox per weapon taken this session, writing `GyroOffWeapons=`
+  where it is set (Mafia's profile). Verified in Mafia II (keyboard and mouse, no controller): ticking Colt 1911 stopped
+  the gyro with it, unticking Fists turned it on with fists; `While aiming` off stopped it while the right mouse
+  button aimed (`aiming: yes (the game's camera)`); `In third person` off stopped it. Not tested: the LT fallback
+  (no motion pad connected), first person (no game reports it yet). Then with synthetic input (a test build's host
+  switches, not committed: yaw 0.3 deg a frame, LT held, the engine's aim hidden): Colt 18.3 deg/s written and the view
+  turned on screen, Fists 0, aiming with `GyroAiming=0` 0; with the engine's aim hidden and `GyroNotAiming=0`, 18.3
+  deg/s only while LT was held. Still not tested: a real controller's motion, first person. Driving tip: screenshots on a scaled display need
+  a DPI-aware capture, else the bottom of the F10 panel (the Gyro4All button) is cut off.
+
+- 2026-12-13 **Gyro off per weapon (`GyroOffWeapons=`), first in Mafia II: Definitive Edition** (branch
+  `weapon-gyro-rules`, no version bump). The user asked for the gyro to follow what the player uses (off with fists, on
+  with any gun; first / third person, aiming: later). Core: `EngineFrame::weapon` (a name, empty = unknown); the host logs
+  `weapon: <name>` on a change and keeps the gyro off while `GyroOffWeapons=` (comma-separated, any case, applies on save)
+  names it. Mafia II's weapon found by reading the exe, game closed:
+  - Lua bindings: a table of (name, function) pairs; `InventoryGetSelected` -> `exe+0x10b5a60` -> `exe+0x10c96f0`:
+    `[[wrapper+0x10]+0x108]+0x2b0` is the selected inventory item. `HaveFireWeaponInHand`
+    (`exe+0x10c8db0`) reads bit 5 of the item's `+0x24`. `GetActivePlayer` (`exe+0xc6ff70`): `[[exe+0x1caf770]+0x180]`
+    is the player entity (its id at `+0x24`, then the Lua wrapper looked up by id). Both code pieces found by signature
+    (one match each in the Steam exe); the offsets are read from them.
+  - In game (Steam, keyboard, a save at the docks with a Colt, a Remington, a Thompson and a Molotov): the item's first
+    dword is not the weapon type (Remington 18, Thompson 21). The item keeps its own name, 32 bytes from `+4`: `Prazdne
+    ruce` (Czech, empty hands), `Colt 1911`, `Remington 870`, `Thompson 1928`; `+0x4c` holds the type of the exe's
+    id-to-name switch (`exe+0xd05070`, jump table `exe+0xd0533c`: 1 WeaponFist, 4 C1911, 8 Remington, 11
+    Thompson1928...), not used. The module reports the item's name (`Prazdne ruce` as `Fists`). The item pointer is
+    4-aligned (`mem::rdp`'s default 8 rejected it: no weapon at first).
+  - Checked in game: `weapon: Fists` with `gyro off: a GyroOffWeapons weapon in hand`, and each switch logged. The Lua
+    wrapper's entity and `GetActivePlayer`'s are the same object (the names match the weapon in hand).
+  - **Unreal, found by itself:** `WeaponPath=` (a profile path), else the pawn's usual weapon properties, else its
+    reflected getters without parameters (`ue::call_object_getter`, through ProcessEvent each frame); the weapon is the
+    object's class name, `None` while it holds nothing. High On Life (Steam, keyboard, Gyro4All installed for this
+    test): no such property on `PlayerCharacter_BP_C` (the PDB has `UORCharacterInventory`, whose equipped items aren't
+    reflected properties), but `AORPlayerCharacter::GetPrimaryEquippedItem` is a reflected getter: `weapon:
+    Kenny_WeaponItem_BP_C` with no profile. Switching wasn't checked there (no other weapon at that save).
+  - Pitfall: ProcessEvent was looked for in the pawn's vtable, where an actor has `AActor::ProcessEvent` (vtable[68] of
+    `UObject` is `UObject::ProcessEvent`, `exe+0x1c739c0` by the PDB; its shape matches, the actor's override
+    doesn't): "ProcessEvent not found". It is now looked for in the root component's vtable. The function flags' offset
+    is found the same way, on the root component's `K2_AddLocalRotation` (a getter has no out parameter but its return).
+
 - 2026-12-13 **Proton hidraw launch options: both are needed.** `PROTON_ENABLE_HIDRAW` alone isn't enough:
   `SDL_GAMECONTROLLER_IGNORE_DEVICES=` must be emptied too. Valve's Wine (`winebus.sys/main.c`, bleeding-edge, not the
   installed build): the variable takes `0xVVVV/0xPPPP` entries (substring match, no vendor-only) or `1` (every

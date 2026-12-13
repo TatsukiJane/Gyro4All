@@ -1654,6 +1654,57 @@ bool call_rotation_function(Obj o, const char* function, double pitch, double ya
     return true;
 }
 
+bool call_object_getter(Obj o, const char* function, Obj& out) {
+    out = 0;
+    if (!g_ready || !o || g_call_faulted) return false;
+    struct Getter {
+        Obj function = 0;
+        int32_t parms_size = 0, ret = -1;
+    };
+    static std::map<std::pair<Obj, std::string>, Getter> getters;  // (class, function name), function 0 = none
+    const auto key = std::make_pair(class_of(o), std::string(function));
+    auto it = getters.find(key);
+    if (it == getters.end()) {
+        Getter g;
+        if (const Obj f = find_function(class_of(o), function)) {
+            g.parms_size = properties_size(f);
+            int params = 0;
+            for (uintptr_t p = rdp(f + g_child_props); p && params < 8; p = rdp(p + g_field_next), ++params)
+                if (field_type(p) == "ObjectProperty" && field_name(p) == "ReturnValue") rd(p + g_prop_offset, g.ret);
+            // Only a getter: no parameter but the object it returns (a call with zeroed arguments does nothing else).
+            if (params == 1 && g.ret >= 0 && g.parms_size > 0 && g.parms_size <= 0x40) g.function = f;
+            log("ue: %s.%s: %s", name_of(class_of(o)).c_str(), function,
+                g.function ? "an object getter, called each frame" : "not a getter without parameters, not called");
+        }
+        it = getters.emplace(key, g).first;
+    }
+    const Getter& g = it->second;
+    if (!g.function) return false;
+    // The flags' offset is found on a function known to have the flags it looks for (the getter's may not):
+    // SceneComponent's K2_AddLocalRotation, on o's root component. ProcessEvent too is looked for in the component's
+    // vtable: an actor's has AActor::ProcessEvent there (High On Life), which doesn't have UObject's shape.
+    const Obj root = read_obj(o, "RootComponent");
+    if (root && g_func_flags < 0) callable(root, "K2_AddLocalRotation");
+    if (g_func_flags < 0) {
+        static bool logged = false;
+        if (!std::exchange(logged, true)) log("ue: %s: UFunction::FunctionFlags not found: getters aren't called", function);
+        return false;
+    }
+    const uintptr_t process_event = find_process_event(root ? root : o);
+    if (!process_event) return false;
+    alignas(16) uint8_t parms[0x40] = {};
+    if (!guarded_process_event(process_event, o, g.function, parms)) {
+        g_call_faulted = true;
+        log("ue: ProcessEvent(%s, %s) faulted: reflected function calls are off for this session", name_of(o).c_str(),
+            function);
+        return false;
+    }
+    Obj result = 0;
+    std::memcpy(&result, parms + g.ret, sizeof result);
+    out = plausible(result) ? result : 0;
+    return true;
+}
+
 bool camera_pov(Obj camera, double& pitch, double& yaw) {
     if (!g_ready || !camera) return false;
     static Obj cached_class = 0;

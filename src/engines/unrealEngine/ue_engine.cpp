@@ -41,6 +41,44 @@ View* g_view = nullptr;
 View* g_base = nullptr;              // the view for the view target (g_view may be one of its Match=Camera views)
 CameraMatch g_match;
 std::vector<Condition> g_pause_conditions;  // the profile's PauseConditions= (read_scene)
+std::vector<std::string> g_weapon_path;     // WeaponPath= (Root.Sub..., as Object=), empty: the pawn's usual properties
+
+// The pawn's object properties that usually hold the weapon in hand, tried in this order when WeaponPath= is empty.
+constexpr const char* kWeaponProps[] = {"CurrentWeapon", "EquippedWeapon", "ActiveWeapon", "CurrentEquippedWeapon",
+                                        "Weapon", "CurrentItem", "EquippedItem"};
+// Then its reflected getters with no parameters (High On Life: GetPrimaryEquippedItem).
+constexpr const char* kWeaponGetters[] = {"GetPrimaryEquippedItem", "GetCurrentWeapon", "GetEquippedWeapon",
+                                          "GetActiveWeapon", "GetWeapon", "GetCurrentItem", "GetEquippedItem"};
+
+// The weapon in the player's hands for GyroOffWeapons=: the class name of the object WeaponPath= names, else of the
+// pawn's first usual weapon property it has ("None" while that property is empty: unarmed). Empty: none of them.
+std::string weapon_of(const Scene& s) {
+    static ue::Obj logged_class = 0;
+    const char* from = nullptr;
+    ue::Obj weapon = 0;
+    if (!g_weapon_path.empty()) {
+        weapon = resolve_path(g_weapon_path, s);
+        from = "WeaponPath=";
+    } else if (s.pawn) {
+        for (const char* name : kWeaponProps)
+            if (ue::prop_of(s.pawn, name)) {
+                weapon = ue::read_obj(s.pawn, name);
+                from = name;
+                break;
+            }
+        for (size_t i = 0; !from && i < std::size(kWeaponGetters); ++i)
+            if (ue::call_object_getter(s.pawn, kWeaponGetters[i], weapon)) from = kWeaponGetters[i];
+    }
+    if (const ue::Obj pawn_class = s.pawn ? ue::class_of(s.pawn) : 0; pawn_class != logged_class) {
+        logged_class = pawn_class;
+        if (pawn_class)
+            log("scene: weapon of %s %s", ue::name_of(pawn_class).c_str(),
+                !from ? "not found (no WeaponPath= and none of the pawn's usual weapon properties or getters)"
+                      : g_weapon_path.empty() ? (std::string("from Pawn.") + from).c_str() : "from WeaponPath=");
+    }
+    if (!from) return {};
+    return weapon ? ue::name_of(ue::class_of(weapon)) : "None";
+}
 
 FILETIME profile_stamp() {
     WIN32_FILE_ATTRIBUTE_DATA data{};
@@ -852,6 +890,7 @@ public:
         f.view_id = view_id;
         f.base_view_id = base_id;
         f.target = target;
+        f.weapon = weapon_of(s);
         if (g_view) {
             ZoomFov zoom;
             const double reference = g_view->zoom_reference_fov > 0 ? g_view->zoom_reference_fov : zoom_reference_fov_;
@@ -940,6 +979,7 @@ private:
         if (value != zoom_reference_fov_) log("ue: zoom reference FOV %.1f degrees ([Gyro4All] ZoomReferenceFOV%s)",
                                               value, value > 0 ? "" : ": 0, the camera's DefaultFOV");
         zoom_reference_fov_ = value;
+        g_weapon_path = split(settings::get_string(L"WeaponPath"), '.');  // here too: applies on save
     }
 
     double zoom_reference_fov_ = 0;

@@ -3,6 +3,7 @@
 #include "deps.hpp"
 #include "engine.hpp"
 #include "fov.hpp"
+#include "gyro_when.hpp"
 #include "hooks.hpp"
 #include "log.hpp"
 #include "longpress.hpp"
@@ -39,6 +40,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -135,6 +137,16 @@ constexpr uint64_t kPassMs = 200;
 std::vector<int> g_off_buttons;
 int g_off_hold_ms = 200;
 bool g_off_held = false;
+// GyroOffWeapons: no gyro while the player holds one of these weapons (EngineFrame::weapon, names from the engine).
+std::vector<std::string> g_off_weapons;
+// GyroAiming= & co: the gyro by what the player does (gyro_when.hpp). Aiming: the engine's, else LT held last frame.
+GyroWhen g_when;
+bool g_lt_held = false;
+// What the settings window lists (situation_info): the weapons seen this session, the persons and whether the engine
+// tells aiming. Written on the game thread, read by the window (also the game thread, or the DX12 render worker).
+std::mutex g_seen_mutex;
+std::vector<std::string> g_seen_weapons;
+bool g_seen_first = false, g_seen_third = false, g_seen_engine_aim = false;
 bool g_long_press = false;         // GL_HOST_LONG_PRESS_BLOCKING declared (longpress.cpp, applied by xinput/nativepad)
 std::vector<uint32_t> g_registered;  // engine view ids registered with GyroLib (tabs in the panel)
 // Mouse look (Raw Input reaching the game's main thread): counts like the right stick for the engine's camera checks.
@@ -876,6 +888,22 @@ void load_off_buttons(const char* why) {
         } else {
             log("settings: GyroOffButtons: unknown button '%s'", name.c_str());
         }
+    GyroWhen when;
+    when.aiming = settings::get(L"GyroAiming", 1) != 0;
+    when.not_aiming = settings::get(L"GyroNotAiming", 1) != 0;
+    when.first_person = settings::get(L"GyroFirstPerson", 1) != 0;
+    when.third_person = settings::get(L"GyroThirdPerson", 1) != 0;
+    if (when.aiming != g_when.aiming || when.not_aiming != g_when.not_aiming ||
+        when.first_person != g_when.first_person || when.third_person != g_when.third_person)
+        log("settings: gyro while aiming %s, not aiming %s, in first person %s, in third person %s (%s)",
+            when.aiming ? "on" : "off", when.not_aiming ? "on" : "off", when.first_person ? "on" : "off",
+            when.third_person ? "on" : "off", why);
+    g_when = when;
+    const std::vector<std::string> weapons = split(settings::get_string(L"GyroOffWeapons"), ',');
+    if (weapons != g_off_weapons) {
+        g_off_weapons = weapons;
+        log("settings: GyroOffWeapons=%s (%s)", settings::get_string(L"GyroOffWeapons").c_str(), why);
+    }
     static bool loaded = false;
     const int hold_ms = std::clamp(settings::get(L"GyroOffHoldMs", 200), 0, 2000);
     if (loaded && buttons == g_off_buttons && hold_ms == g_off_hold_ms) return;  // logged at start and on a change only
@@ -1905,7 +1933,30 @@ void frame() {
     // Menus: some games (Cronos) show no cursor in gamepad menus, so pause and "no gameplay view" count too
     // (automatic "menus only" calibration needs it).
     host.menu_open = !f.in_game || f.cursor || f.paused || !view;
-    host.camera_allowed = view && !f.cursor && !g_off_held && !settings_open;
+    {
+        static std::string last_weapon;
+        if (f.weapon != last_weapon) {
+            last_weapon = f.weapon;
+            if (!f.weapon.empty()) log("weapon: %s", f.weapon.c_str());
+            std::lock_guard lock(g_seen_mutex);
+            if (!f.weapon.empty() && !list_has(g_seen_weapons, f.weapon)) g_seen_weapons.push_back(f.weapon);
+        }
+        std::lock_guard lock(g_seen_mutex);
+        g_seen_first = g_seen_first || (view && f.person == 1);
+        g_seen_third = g_seen_third || (view && f.person == 3);
+        g_seen_engine_aim = g_seen_engine_aim || (view && f.aiming >= 0);
+    }
+    const bool off_weapon = !f.weapon.empty() && list_has(g_off_weapons, f.weapon);
+    const bool aiming = f.aiming >= 0 ? f.aiming != 0 : g_lt_held;
+    const bool off_when = !gyro_when_allows(g_when, aiming, f.person);
+    {
+        static int last_aiming = -1;
+        if (view && int(aiming) != last_aiming) {
+            last_aiming = aiming;
+            log("aiming: %s (%s)", aiming ? "yes" : "no", f.aiming >= 0 ? "the game's camera" : "LT");
+        }
+    }
+    host.camera_allowed = view && !f.cursor && !g_off_held && !off_weapon && !off_when && !settings_open;
     // Log every change of whether the gyro may turn the camera, with the reason, so a gyro that "suddenly stops"
     // can be matched to a cursor, a pause or a lost view at that exact moment.
     {
@@ -1914,6 +1965,9 @@ void frame() {
                            : f.cursor  ? "off: mouse cursor shown"
                            : f.paused  ? "off: game paused"
                            : g_off_held ? "off: a GyroOffButtons button held"
+                           : off_weapon ? "off: a GyroOffWeapons weapon in hand"
+                           : off_when   ? (aiming ? "off: GyroAiming=0" : !g_when.not_aiming ? "off: GyroNotAiming=0"
+                                           : f.person == 1 ? "off: GyroFirstPerson=0" : "off: GyroThirdPerson=0")
                                        : "on";
         static std::string last_gate;
         if (last_gate != gate) {
@@ -1985,6 +2039,8 @@ void frame() {
         if (!held) off_since = 0;
         else if (!off_since) off_since = now_ns;
         g_off_held = held && now_ns - off_since >= uint64_t(g_off_hold_ms) * 1'000'000;
+        static const int lt = parse_button("LT");
+        g_lt_held = pad && profile_button_down(pad, lt);
     }
     const bool aim_gameplay = default_view && host.camera_allowed && host.focused && !f.paused && !neutral;
     update_sensitivity_profiles(pad, aim_gameplay);
@@ -2305,6 +2361,18 @@ bool panel_open() { return g_panel_busy; }
 bool stick_hidden() { return g_stick_hidden; }
 
 bool stick_fallback_active() { return g_stick_fallback.active(); }
+
+std::string situation_info(const std::string& key) {
+    std::lock_guard lock(g_seen_mutex);
+    if (key == "@SeenWeapons") {
+        std::string out;
+        for (const std::string& w : g_seen_weapons) out += (out.empty() ? "" : ",") + w;
+        return out;
+    }
+    if (key == "@SeenPersons") return std::string(g_seen_first ? "1" : "") + (g_seen_third ? "3" : "");
+    if (key == "@EngineAim") return g_seen_engine_aim ? "1" : "";
+    return {};
+}
 
 }  // namespace host
 

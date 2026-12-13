@@ -48,6 +48,18 @@ constexpr uintptr_t kSetRotationSize = 0x200;  // the stores lie within this fro
 // The cover camera state's constructor: mov [rcx+10h],rsi; lea rax,[rip+vtable]; mov [rcx],rax; ... mov dword [rcx+8],1.
 constexpr const char* kCoverCode = "48 89 71 10 48 8D 05 ?? ?? ?? ?? 48 89 01 0F 57 DB 89 71 18 48 8B D9 40 88 71 1C C7 41 08 01 00 00 00";
 constexpr size_t kCoverDisp = 7;
+// The player's weapon (MODLOG 2026-12-13), read from the Lua functions game.game:GetActivePlayer() and
+// human:InventoryGetSelected(). The first: mov rax,[rip+global]; mov rdx,[rax+player]; test rdx,rdx; je; ...
+// mov edi,[rdx+24h] (the player entity, then its id).
+constexpr const char* kPlayerCode = "48 8B 05 ?? ?? ?? ?? 48 8B 90 ?? ?? 00 00 48 85 D2 74 ?? 48 8B 0D ?? ?? ?? ?? 48 89 7C 24 30 8B 7A 24";
+constexpr size_t kPlayerDisp = 3, kPlayerField = 10;
+// The second's end: mov rax,[rbx+10h]; mov rcx,[rax+inventory]; mov rax,[rcx+selected]; mov eax,[rax]: the human's
+// inventory, its selected item, whose name the item keeps at +4 (see weapon_name).
+// shortcut: rbx there is the Lua wrapper and +10h its entity, taken to be the entity GetActivePlayer finds (checked only by
+// the weapon names logged in game); if they ever differ, follow GetActivePlayer's id lookup to the wrapper instead.
+constexpr const char* kSelectedCode = "48 8B 43 10 48 8B 88 ?? ?? 00 00 48 8B 81 ?? ?? 00 00 8B 00 48 83 C4 20 5B C3";
+constexpr size_t kSelectedInventory = 7, kSelectedItem = 14;
+constexpr uintptr_t kItemName = 4;
 
 constexpr uintptr_t kCameras = 0x08, kCameraId = 0x140, kStates = 0x148, kVtSetRotation = 0xD0;
 constexpr uint32_t kPlayerCameraId = 1;
@@ -104,6 +116,7 @@ public:
         log("illusion: game camera at [%s], player camera's SetRotation stores at %s, cover camera %s",
             mem::module_offset(singleton_).c_str(), mem::module_offset(set_rotation_).c_str(),
             cover_vtable_ ? mem::module_offset(cover_vtable_).c_str() : "not found (the gyro waits in cover)");
+        find_weapon();
     }
 
     void settings_changed() override { zoom_reference_ = fov::reference_setting(); }
@@ -144,6 +157,10 @@ public:
         }
         f.paused = now - clock_ran_ > kPausedMs;
         f.zoom_fov = zoom_fov(state);
+        f.weapon = weapon();
+        f.person = 3;
+        // Aiming: the player camera's mode says it; the cover camera has no mode (LT counts there).
+        if (uint32_t mode = 0; !cover_ && mem::rd(state + kMode, mode)) f.aiming = is_aim_mode(mode) ? 1 : 0;
         return f;
     }
 
@@ -177,6 +194,31 @@ private:
     std::string scene() const {
         if (state_) return std::format("{} camera state {}", cover_ ? "cover" : "player", reinterpret_cast<void*>(state_));
         return other_ ? "camera state " + mem::module_offset(other_) + " (not the player's: the gyro waits)" : "no player camera";
+    }
+
+    // The player's weapon: the global and the three offsets, read from the game's code (logged; without them no
+    // weapon is reported and GyroOffWeapons= does nothing).
+    void find_weapon() {
+        const uintptr_t player = find_once(kPlayerCode, "the active player's global");
+        const uintptr_t selected = find_once(kSelectedCode, "the selected inventory item");
+        int32_t disp = 0;
+        if (!player || !selected || !mem::rd(player + kPlayerDisp, disp) || !mem::rd(player + kPlayerField, player_field_) ||
+            !mem::rd(selected + kSelectedInventory, inventory_field_) || !mem::rd(selected + kSelectedItem, item_field_))
+            return log("illusion: the player's weapon not found (GyroOffWeapons= does nothing)");
+        player_global_ = player + kPlayerDisp + 4 + disp;
+        log("illusion: player at [%s]+0x%x, weapon in hand at +0x%x, +0x%x", mem::module_offset(player_global_).c_str(),
+            player_field_, inventory_field_, item_field_);
+    }
+
+    // The name of the weapon in the player's hands, empty = not known.
+    std::string weapon() const {
+        if (!player_global_) return {};
+        const uintptr_t holder = mem::rdp(player_global_);
+        const uintptr_t player = holder ? mem::rdp(holder + player_field_) : 0;
+        const uintptr_t inventory = player ? mem::rdp(player + inventory_field_) : 0;
+        const uintptr_t item = inventory ? mem::rdp(inventory + item_field_, 4) : 0;  // seen 4-aligned
+        char name[32];
+        return item && mem::guarded_copy(name, item + kItemName, sizeof name) ? weapon_name(name) : std::string();
     }
 
     // The main camera's top state when it is the player camera state (its SetRotation is the one found) or the cover
@@ -226,6 +268,8 @@ private:
     uintptr_t singleton_ = 0;     // the global holding the C_GameCamera pointer
     uintptr_t set_rotation_ = 0;  // inside the player camera state's SetRotation
     uintptr_t cover_vtable_ = 0;  // the cover camera state's vtable, 0 = not found
+    uintptr_t player_global_ = 0;  // the global whose object holds the player entity, 0 = no weapon
+    uint32_t player_field_ = 0, inventory_field_ = 0, item_field_ = 0;
     uintptr_t state_ = 0;         // the player or cover camera state driving the view, 0 = none
     bool cover_ = false;          // state_ is the cover camera state
     uintptr_t other_ = 0;         // the vtable of the state that drives the view instead, and the one logged

@@ -83,6 +83,9 @@ bool has_world_rotation(Obj component, const Prop& relative);
 // bTeleport moves the body too, where a memory write is undone by the physics. ProcessEvent is found in o's vtable by its
 // shape. On failure `why` says why (nothing was called); a call that faults turns calls off for the session.
 bool call_rotation_function(Obj o, const char* function, double pitch, double yaw, const char*& why);
+// Calls o's reflected getter `function` (no parameters, returns an object; game thread only) through ProcessEvent.
+// False: no such getter (or calls are off); else out is what it returned (0 = none).
+bool call_object_getter(Obj o, const char* function, Obj& out);
 
 // Diagnostics / profile helpers for scalar properties (Float, Double, Int, Byte, Bool).
 void dump_props(Obj o, const char* stop_at_class);  // log every property down to (not including) stop_at_class

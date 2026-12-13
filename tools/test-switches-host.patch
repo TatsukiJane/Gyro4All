@@ -1,0 +1,81 @@
+Test-only switches in the core (agent-docs/TOOLING.md, "Testing the gyro without a motion controller"). Never
+commit them: apply, build, test, revert.
+  git apply tools/test-switches-host.patch    ...    git apply -R tools/test-switches-host.patch
+
+diff --git a/src/core/host.cpp b/src/core/host.cpp
+--- a/src/core/host.cpp
++++ b/src/core/host.cpp
+@@ -141,6 +141,8 @@ bool g_off_held = false;
+ std::vector<std::string> g_off_weapons;
+ // GyroAiming= & co: the gyro by what the player does (gyro_when.hpp). Aiming: the engine's, else LT held last frame.
+ GyroWhen g_when;
++int g_test_yaw = 0, g_test_pitch = 0;           // TEST-ONLY
++bool g_test_lt = false, g_test_no_aim = false;  // TEST-ONLY
+ bool g_lt_held = false;
+ // What the settings window lists (situation_info): the weapons seen this session, the persons and whether the engine
+ // tells aiming. Written on the game thread, read by the window (also the game thread, or the DX12 render worker).
+@@ -899,6 +901,12 @@ void load_off_buttons(const char* why) {
+             when.aiming ? "on" : "off", when.not_aiming ? "on" : "off", when.first_person ? "on" : "off",
+             when.third_person ? "on" : "off", why);
+     g_when = when;
++    g_test_yaw = settings::get(L"TestGyroYaw", 0);              // TEST-ONLY: millidegrees a frame
++    g_test_pitch = settings::get(L"TestGyroPitch", 0);          // TEST-ONLY: millidegrees a frame
++    g_test_lt = settings::get(L"TestLT", 0) != 0;               // TEST-ONLY: LT held
++    g_test_no_aim = settings::get(L"TestNoEngineAim", 0) != 0;  // TEST-ONLY: as if the engine can't tell aiming
++    log("TEST: yaw %d pitch %d mdeg/frame, LT %d, no engine aim %d", g_test_yaw, g_test_pitch, int(g_test_lt),
++        int(g_test_no_aim));  // TEST-ONLY
+     const std::vector<std::string> weapons = split(settings::get_string(L"GyroOffWeapons"), ',');
+     if (weapons != g_off_weapons) {
+         g_off_weapons = weapons;
+@@ -1947,13 +1955,14 @@ void frame() {
+         g_seen_engine_aim = g_seen_engine_aim || (view && f.aiming >= 0);
+     }
+     const bool off_weapon = !f.weapon.empty() && list_has(g_off_weapons, f.weapon);
+-    const bool aiming = f.aiming >= 0 ? f.aiming != 0 : g_lt_held;
++    const int f_aiming = g_test_no_aim ? -1 : f.aiming;  // TEST-ONLY
++    const bool aiming = f_aiming >= 0 ? f_aiming != 0 : g_lt_held;  // TEST-ONLY: f_aiming
+     const bool off_when = !gyro_when_allows(g_when, aiming, f.person);
+     {
+         static int last_aiming = -1;
+         if (view && int(aiming) != last_aiming) {
+             last_aiming = aiming;
+-            log("aiming: %s (%s)", aiming ? "yes" : "no", f.aiming >= 0 ? "the game's camera" : "LT");
++            log("aiming: %s (%s)", aiming ? "yes" : "no", f_aiming >= 0 ? "the game's camera" : "LT");
+         }
+     }
+     host.camera_allowed = view && !f.cursor && !g_off_held && !off_weapon && !off_when && !settings_open;
+@@ -2040,7 +2049,7 @@ void frame() {
+         else if (!off_since) off_since = now_ns;
+         g_off_held = held && now_ns - off_since >= uint64_t(g_off_hold_ms) * 1'000'000;
+         static const int lt = parse_button("LT");
+-        g_lt_held = pad && profile_button_down(pad, lt);
++        g_lt_held = (pad && profile_button_down(pad, lt)) || g_test_lt;  // TEST-ONLY: || g_test_lt
+     }
+     const bool aim_gameplay = default_view && host.camera_allowed && host.focused && !f.paused && !neutral;
+     update_sensitivity_profiles(pad, aim_gameplay);
+@@ -2168,6 +2177,8 @@ void frame() {
+         g_delivery.on_update(camera, gs.new_samples, out.yaw_degrees != 0 || out.pitch_degrees != 0);
+         trace_frame(now_ns, camera, gs.new_samples, out, pitch, yaw);
+     }
++    yaw += g_test_yaw * 1e-3;      // TEST-ONLY
++    pitch += g_test_pitch * 1e-3;  // TEST-ONLY
+     // The game holds its camera until it sees the right stick (camera_waits_for_stick): when the gyro starts turning in
+     // that time, the game sees a right-stick touch toward the turn for kNudgeNs: in its old Steam Input reads (Horizon
+     // Zero Dawn), else in the pad input it reads itself (its own HID reports, XInput, DirectInput; Horizon Forbidden
+@@ -2267,6 +2278,16 @@ void frame() {
+         }
+         if (gyro_yaw != 0 || gyro_pitch != 0) g_stick_fallback.turn(gyro_pitch, gyro_yaw, written);
+     }
++    if (g_test_yaw || g_test_pitch) {  // TEST-ONLY: what was written, per second
++        static double sum = 0;
++        static uint64_t since = now_ns;
++        sum += gyro_deg;
++        if (now_ns - since >= 1'000'000'000) {
++            log("TEST: %.2f deg written in the last second (allowed %d)", sum, int(host.camera_allowed));
++            sum = 0;
++            since = now_ns;
++        }
++    }
+     float stick_x = 0, stick_y = 0;
+     if (!g_stick_fallback.stick(stick_x, stick_y) || neutral) stick_x = stick_y = 0;
+     if (f.stick_nudge_x != 0 && stick_x == 0 && stick_y == 0 && !neutral && host.focused && !f.paused)
