@@ -27,6 +27,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace g4a::settings_ui {
 namespace {
@@ -491,9 +492,77 @@ void text_setting(const char* key, const char* hint) {
     if (reset_arrow(key, !get(key).empty(), "")) b.loaded = false;
 }
 
+// A comma list's items, trimmed (GyroOffWeapons=, the @SeenWeapons the host lists).
+std::vector<std::string> list_items(const std::string& text) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find(',', start);
+        if (end == std::string::npos) end = text.size();
+        std::string item = text.substr(start, end - start);
+        while (!item.empty() && item.front() == ' ') item.erase(item.begin());
+        while (!item.empty() && item.back() == ' ') item.pop_back();
+        if (!item.empty()) out.push_back(item);
+        start = end + 1;
+    }
+    return out;
+}
+
+// The list names this item, ignoring case (as the host compares GyroOffWeapons=).
+bool list_has_item(const std::vector<std::string>& list, const std::string& item) {
+    for (const std::string& entry : list)
+        if (entry.size() == item.size() && _strnicmp(entry.c_str(), item.c_str(), item.size()) == 0) return true;
+    return false;
+}
+
+// GyroOffWeapons= as a checkbox per weapon: the ones taken this session and the ones the setting already names.
+void weapons_off() {
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%s", tr(Text::WeaponsOff));
+    help(keyed("GyroOffWeapons", Text::WeaponsHelp));
+    std::vector<std::string> off = list_items(get("GyroOffWeapons"));
+    std::vector<std::string> all = list_items(get("@SeenWeapons"));
+    for (const std::string& w : off)
+        if (!list_has_item(all, w)) all.push_back(w);
+    if (all.empty()) {
+        ImGui::TextDisabled("%s", tr(Text::NoWeaponsYet));
+        return;
+    }
+    for (const std::string& weapon : all) {
+        bool ticked = list_has_item(off, weapon);
+        ImGui::PushID(weapon.c_str());
+        if (ImGui::Checkbox(weapon.c_str(), &ticked)) {
+            std::string value;
+            for (const std::string& w : all)
+                if (w == weapon ? ticked : list_has_item(off, w)) value += (value.empty() ? "" : ",") + w;
+            set("GyroOffWeapons", value);
+        }
+        ImGui::PopID();
+    }
+}
+
 void widgets(float s) {
     // Defaults (the fallbacks) are StickCamera::Settings' own and the shipped Gyro4All.ini defaults, so a slider
     // shows exactly what the game runs with when the INI has no value.
+    // Gyro by situation first (the switches changed most often): aiming (the engine's, else LT), the persons the
+    // engine reported this session, the weapons.
+    section(tr(Text::SecGyroWhen), s);
+    checkbox(Text::WhileAiming, "GyroAiming", 1);
+    tip(keyed("GyroAiming", Text::GyroWhenHelp));
+    if (get("@EngineAim").empty()) ImGui::TextDisabled("%s", tr(Text::AimByLT));
+    checkbox(Text::WhileNotAiming, "GyroNotAiming", 1);
+    tip(keyed("GyroNotAiming", Text::GyroWhenHelp));
+    const std::string persons = get("@SeenPersons");
+    if (persons.find('1') != std::string::npos) {
+        checkbox(Text::FirstPerson, "GyroFirstPerson", 1);
+        tip(keyed("GyroFirstPerson", Text::GyroWhenHelp));
+    }
+    if (persons.find('3') != std::string::npos) {
+        checkbox(Text::ThirdPerson, "GyroThirdPerson", 1);
+        tip(keyed("GyroThirdPerson", Text::GyroWhenHelp));
+    }
+    weapons_off();
+
     section(tr(Text::SecGyroOff), s);
     ImGui::AlignTextToFramePadding();
     ImGui::Text("%s", tr(Text::Buttons));

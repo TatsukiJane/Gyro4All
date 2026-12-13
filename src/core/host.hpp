@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 
 namespace gyro4all {
 
@@ -34,6 +35,10 @@ bool panel_open();
 bool stick_hidden();
 // The core's stick fallback gives the gyro's turn to the game as right-stick input.
 bool stick_fallback_active();
+// For the settings window (panel_host's settings get, keys starting with @): "@SeenWeapons" the weapons taken this
+// session (comma-separated), "@SeenPersons" "1" / "3" / "13" (first / third person seen), "@EngineAim" "1" when the
+// engine tells aiming (else LT counts). Any thread.
+std::string situation_info(const std::string& key);
 
 }  // namespace host
 }  // namespace gyro4all

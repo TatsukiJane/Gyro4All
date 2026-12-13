@@ -9,6 +9,7 @@
 #include "fov.hpp"
 #include "hid_path.hpp"
 #include "fusion_camera.hpp"
+#include "gyro_when.hpp"
 #include "illusion_camera.hpp"
 #include "sensor_pacer.hpp"
 #include "stick_camera.hpp"
@@ -2361,9 +2362,32 @@ void test_illusion_camera() {
     for (uint32_t mode : {1u, 3u, 5u, 7u, 9u, 10u, 11u, 12u}) CHECK(is_aim_mode(mode));
     for (uint32_t mode : {0u, 2u, 4u, 6u, 8u, 13u, 14u, 15u, 0xFFFFFFFFu}) CHECK(!is_aim_mode(mode));
     CHECK(is_reference_mode(0) && is_reference_mode(2) && !is_reference_mode(8) && !is_reference_mode(9));
+    const auto name = [](const char* text) {
+        char raw[32] = {};
+        memcpy(raw, text, std::min(strlen(text), sizeof raw));
+        return weapon_name(raw);
+    };
+    CHECK(name("Prazdne ruce") == "Fists" && name("Remington 870") == "Remington 870" && name("\x01junk").empty());
+    CHECK(name("0123456789abcdef0123456789abcdefXX") == "0123456789abcdef0123456789abcdef");  // no terminator: 32 bytes
+    // GyroOffWeapons=: names as the module gives them, any case.
+    const std::vector<std::string> off = gyro4all::split(" fists , Baseball Bat", ',');
+    CHECK(gyro4all::list_has(off, name("Prazdne ruce")) && gyro4all::list_has(off, "BASEBALL BAT") &&
+          !gyro4all::list_has(off, "Fist") && !gyro4all::list_has(off, name("Colt 1911")));
     CHECK(wrap_pi(1.0f) == 1.0f && wrap_pi(-3.0f) == -3.0f);
     CHECK(std::fabs(wrap_pi(3.2f) - (3.2f - 6.2831853f)) < 1e-5f);
     CHECK(std::fabs(wrap_pi(-3.2f) - (6.2831853f - 3.2f)) < 1e-5f);
+}
+
+// GyroAiming= & co: aiming or not, then the person when the engine knows it.
+void test_gyro_when() {
+    using gyro4all::GyroWhen, gyro4all::gyro_when_allows;
+    CHECK(gyro_when_allows({}, false, 0) && gyro_when_allows({}, true, 3));
+    const GyroWhen aim_only{true, false, true, true};
+    CHECK(gyro_when_allows(aim_only, true, 3) && !gyro_when_allows(aim_only, false, 3) && !gyro_when_allows(aim_only, false, 0));
+    const GyroWhen no_third{true, true, true, false};
+    CHECK(!gyro_when_allows(no_third, true, 3) && gyro_when_allows(no_third, true, 1) && gyro_when_allows(no_third, false, 0));
+    const GyroWhen no_aim{false, true, true, true};
+    CHECK(!gyro_when_allows(no_aim, true, 1) && gyro_when_allows(no_aim, false, 1));
 }
 
 // Fusion (Mafia: Definitive Edition): turning the camera's stored direction.
@@ -2405,6 +2429,7 @@ void run_hooks_tests(int& checks, int& failed);  // hooks_tests.cpp
 int main() {
     test_slot_set_aside();
     test_illusion_camera();
+    test_gyro_when();
     test_fusion_camera();
     CHECK(decima::is_hzd_remastered_executable(L"HorizonZeroDawnRemastered.exe"));
     CHECK(decima::is_hzd_remastered_executable(L"games\\HORIZONZERODAWNREMASTERED.EXE"));
