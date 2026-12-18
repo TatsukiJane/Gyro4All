@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gfgerard and the Gyro4All contributors
+// Additional permissions under GNU GPL version 3 section 7: see COPYING.md
+
 #include "host.hpp"
 
 #include "deps.hpp"
@@ -6,6 +10,7 @@
 #include "gyro_when.hpp"
 #include "hooks.hpp"
 #include "log.hpp"
+#include "menu_chord.hpp"
 #include "longpress.hpp"
 #include "com.hpp"
 #include "dinputpad.hpp"
@@ -23,6 +28,7 @@
 #include "settings.hpp"
 #include "settings_text.hpp"
 #include "thread_value.hpp"
+#include "trigger_trace.hpp"
 #include "util.hpp"
 #include "crashlog.hpp"
 #include "writewatch.hpp"
@@ -512,6 +518,10 @@ struct Delivery {
     }
 } g_delivery;
 
+// TriggerTrace=1 in Gyro4All.ini: one log line per trigger hold (trigger_trace.hpp).
+bool g_trigger_trace = false;
+std::array<gyro4all::TriggerTrace, 2> g_trigger_traces;
+
 // Motion trace (MotionTrace=1 in Gyro4All.ini; a number over 1: that many seconds instead of 30): per-sample and
 // per-frame timing in Gyro4All\motion-trace.csv,
 // to see where motion gets bunched (controller, transport, frame) and how GyroLib's burst delivery spreads it.
@@ -743,12 +753,21 @@ void log_wine_environment() {
 // The panel language matching Windows' display language, for a first start (no gyrolib.ini yet): GyroLib's languages
 // only, English for any other. A saved gyrolib.ini keeps the player's own choice (its ui.language overrides this).
 const char* windows_language() {
-    switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+    const LANGID language = GetUserDefaultUILanguage();
+    switch (PRIMARYLANGID(language)) {
     case LANG_FRENCH: return "fr";
     case LANG_GERMAN: return "de";
     case LANG_SPANISH: return "es";
     case LANG_ITALIAN: return "it";
     case LANG_PORTUGUESE: return "pt";
+    case LANG_RUSSIAN: return "ru";
+    case LANG_CHINESE:  // Simplified only: GyroLib has no Traditional Chinese
+        switch (SUBLANGID(language)) {
+        case SUBLANG_NEUTRAL:
+        case SUBLANG_CHINESE_SIMPLIFIED:
+        case SUBLANG_CHINESE_SINGAPORE: return "zh-CN";
+        default: return "en";
+        }
     default: return "en";
     }
 }
@@ -1763,6 +1782,52 @@ bool new_steam_frame() {
     return changed;
 }
 
+// The modern GyroLib Steam bridge supplies motion only. Read an opted-in game's menu actions even when its motion
+// data has not advanced. Steam Input reports the two actions on the same controller for the shortcut.
+void poll_menu_chord(gl_context* ctx, Engine::SteamMenuActions actions, bool focused, bool panel_changed) {
+    static MenuChord chord;
+    static uint64_t start_action = 0, back_action = 0;
+    static ULONGLONG next_lookup = 0;
+    bool available = false, any_pressed = false, both_pressed = false;
+    if (actions.start && actions.back && g_input && !g_faulted && focused && overlay::available() && gl_get_gamepad_menu_shortcut(ctx)) {
+        const ULONGLONG now = GetTickCount64();
+        if ((!start_action || !back_action) && now >= next_lookup) {
+            next_lookup = now + 1000;
+            const HMODULE steam = GetModuleHandleW(L"" G4A_STEAM_API);
+            if (steam) {
+                g_digital_handle = reinterpret_cast<ActionHandle_t>(
+                    GetProcAddress(steam, "SteamAPI_ISteamInput_GetDigitalActionHandle"));
+                g_digital = reinterpret_cast<Digital_t>(
+                    GetProcAddress(steam, "SteamAPI_ISteamInput_GetDigitalActionData"));
+            }
+            if (g_digital_handle && g_digital && guarded([&] {
+                    start_action = g_digital_handle(g_input, actions.start);
+                    back_action = g_digital_handle(g_input, actions.back);
+                }) && start_action && back_action)
+                log("panel: Steam Input Start + Back actions ready (%s + %s)", actions.start, actions.back);
+        }
+        if (start_action && back_action && start_action != back_action) {
+            uint64_t handles[16]{};
+            const int count = std::clamp(connected(handles), 0, 16);
+            for (int i = 0; i < count; ++i) {
+                DigitalData start{}, back{};
+                if (!guarded([&] {
+                        start = g_digital(g_input, handles[i], start_action);
+                        back = g_digital(g_input, handles[i], back_action);
+                    }) || !start.active || !back.active) continue;
+                available = true;
+                any_pressed |= start.state || back.state;
+                both_pressed |= start.state && back.state;
+            }
+        }
+    }
+    if (chord.update(available, any_pressed, both_pressed) && !panel_changed) {
+        const bool open = !gl_panel_open(ctx);
+        gl_set_panel_open(ctx, open ? 1 : 0);
+        log("panel: Steam Input Start + Back %s", open ? "opened the panel" : "closed the panel");
+    }
+}
+
 // The interface from the old route, in its own frame: an access violation inside the game's Steam DLL turns the reader off
 // instead of closing the game.
 void* query_input(Handle_t user, FindInterface_t find) {
@@ -1831,6 +1896,19 @@ void warn_hidden_controller(bool focused) {
     notify::show(notice::text<notice::Id::SteamInputOfficialLayout>(), 15);
 }
 
+// GyroLib's reader calls into the game's Steam DLL, and not every one is Steam's: GOG's Steam wrapper faults on the first
+// call (Mullet Mad Jack, GOG). The reader is dropped then, and left undestroyed: its state is unknown after the fault.
+int32_t poll_runtime(uint64_t now_ns) {
+    __try {
+        return gl_steam_runtime_poll(g_steam, now_ns, ++g_steam_frame);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_steam = nullptr;
+        g_next_steam_check = ~0ull;
+        log("gyro: Steam Input reader off: access violation in the game's " G4A_STEAM_API);
+        return GL_UNAVAILABLE;
+    }
+}
+
 // Game thread, after the SDL poll and before gl_update, once per frame (the game updates Steam once per frame too).
 void poll_steam(uint64_t now_ns) {
     if (!g_steam && !legacy_steam::g_reader) {
@@ -1859,7 +1937,7 @@ void poll_steam(uint64_t now_ns) {
     if ((legacy_steam::g_reader || g_steam) && !legacy_steam::new_steam_frame()) return;
     legacy_steam::g_now_ns = now_ns;
     const int32_t r = legacy_steam::g_reader ? gl_steam_poll(legacy_steam::g_reader, now_ns, ++g_steam_frame)
-                                             : gl_steam_runtime_poll(g_steam, now_ns, ++g_steam_frame);
+                                             : poll_runtime(now_ns);
     if (legacy_steam::g_reader && r == GL_OK) legacy_steam::submit_triggers(g_gyro->get(), legacy_steam::g_reader);
     if (legacy_steam::g_reader)
         panel_host::set_steam_pad(legacy_steam::g_pads_connected > 0 && legacy_steam::g_nav_seen, legacy_steam::g_nav_buttons,
@@ -2007,7 +2085,23 @@ void frame() {
     poll_steam(now_ns);
     const uint32_t active_view = profile ? profile : f.view_id;
     report_zoom(f, active_view, default_view, now_ns);
+    const auto menu_actions = g_steam ? g_engine->steam_menu_actions() : Engine::SteamMenuActions{};
+    const bool poll_menu_actions = menu_actions.start && menu_actions.back;
+    const bool panel_was_open = poll_menu_actions && gl_panel_open(g_gyro->get());
     const gl_output out = g_gyro->update(now_ns, host, active_view);
+    if (poll_menu_actions)
+        legacy_steam::poll_menu_chord(g_gyro->get(), menu_actions, host.focused,
+                                    panel_was_open != (gl_panel_open(g_gyro->get()) != 0));
+    if (g_trigger_trace) {
+        gl_trigger_input t{};
+        gl_get_trigger_input(g_gyro->get(), &t);
+        for (int side = 0; side < 2; ++side) {
+            const uint32_t bit = side ? GL_RIGHT : GL_LEFT;
+            const std::string line = g_trigger_traces[size_t(side)].update(
+                now_ns, (t.available & bit) != 0, side ? t.right : t.left, gl_get_trigger_label(g_gyro->get(), bit));
+            if (!line.empty()) log("%s", line.c_str());
+        }
+    }
     // GyroLib's flick stick needs the game's own right-stick rotation suppressed: possible for the controller shown to
     // the game as XInput, or when the game reads the controller itself through a checked report layout.
     SDL_Gamepad* pad = xinput::selected_gamepad(g_gyro->get(), g_input->get(), out);
@@ -2083,6 +2177,7 @@ void frame() {
         m.panel_mouse = (panel_capture & GL_OVERLAY_CAPTURE_MOUSE) != 0;
         m.legacy_steam = legacy_steam::g_reader && legacy_steam::g_pads_connected > 0;
         m.group_steam = selected_group_under_steam_input(g_gyro->get(), g_input->get());
+        if (m.legacy_steam || m.group_steam || (pad && SDL_GetGamepadSteamHandle(pad))) nativepad::steam_input_seen();
         steammouse::frame(m, mouse_pitch, mouse_yaw);
     }
     // Long-press blocking: the activation button's press is held back from the game, or given to it as a short tap,
@@ -2235,7 +2330,8 @@ void frame() {
                 notify::show(phase == 0 ? notice::text<notice::Id::FallbackTestStick>() : notice::text<notice::Id::FallbackTestDirect>(), 4);
             }
         }
-        g_stick_fallback.frame(known, view_pitch, view_yaw, camera, player_stick, now_ns);
+        g_stick_fallback.frame(known, view_pitch, view_yaw, camera, player_stick, now_ns,
+                                known ? g_engine->game_yaw_turn() : 0);
     }
     // The stick camera's turn goes with the gyro's (one write; the engine's follow check sees both); the stick fallback
     // judges and owes the gyro's share only.
@@ -2395,6 +2491,8 @@ void host_configure(Engine& engine) {
     g_trace.wanted = trace != 0;
     g_trace.seconds = trace > 1 ? trace : 30;
     if (g_trace.wanted) log("settings: MotionTrace=%d (%d s from the first gameplay frame)", trace, g_trace.seconds);
+    g_trigger_trace = settings::get(L"TriggerTrace", 0) != 0;
+    if (g_trigger_trace) log("settings: TriggerTrace=1 (one line per trigger hold: how much it moves while held)");
     // On-screen notices (camera check, probe progress); Notices=0 keeps them in the log only.
     const bool notices = settings::get(L"Notices", 1) != 0;
     log("settings: Notices=%d (Gyro4All.ini, the game's profile overrides)", notices ? 1 : 0);

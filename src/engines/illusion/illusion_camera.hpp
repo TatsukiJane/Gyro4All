@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gfgerard and the Gyro4All contributors
+// Additional permissions under GNU GPL version 3 section 7: see COPYING.md
+
 #pragma once
 // The player camera's values that need no game access (unit-tested).
 #include <cmath>
@@ -16,18 +20,23 @@ inline bool is_aim_mode(uint32_t mode) { return mode <= 12 && (mode >= 9 || (mod
 // while running (seen: 96.5 against 80.7 horizontal).
 inline bool is_reference_mode(uint32_t mode) { return !is_aim_mode(mode) && mode != 8; }
 
-// The player's weapon by the name its inventory item keeps (32 bytes from the item's +4, e.g. "Colt 1911",
-// "Remington 870"; seen in game). Empty hands are "Prazdne ruce" (Czech): "Fists". Empty: not a printable name.
-// The name GyroOffWeapons= uses.
-inline std::string weapon_name(const char (&raw)[32]) {
+// The name of the item in the player's hands (32 bytes from the inventory item's +4, e.g. "Colt 1911", "Remington 870";
+// seen in game). Empty: not a printable name.
+inline std::string item_name(const char (&raw)[32]) {
     std::string name;
     for (char c : raw) {
         if (!c) break;
         if (c < 0x20 || c > 0x7e) return {};
         name += c;
     }
-    return name == "Prazdne ruce" ? "Fists" : name;
+    return name;
 }
+
+// Empty hands are an item too, "Prazdne ruce" (Czech). An unknown item (empty name) counts as no weapon.
+inline bool is_weapon(const std::string& item) { return !item.empty() && item != "Prazdne ruce"; }
+
+// The name GyroOffWeapons= and the weapon list use: empty hands are "Fists".
+inline std::string weapon_name(const std::string& item) { return item == "Prazdne ruce" ? "Fists" : item; }
 
 // An angle in radians to [-pi, pi], as the game keeps its yaw.
 inline float wrap_pi(float radians) {

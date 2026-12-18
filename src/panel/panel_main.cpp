@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gfgerard and the Gyro4All contributors
+// Additional permissions under GNU GPL version 3 section 7: see COPYING.md
+
 // gyro4all.dll: GyroLib's static ImGui settings panel (the same widgets and settings as its DX12 frontend) drawn into the
 // game's own frames when the game renders with DX11, DX10, DX9, Vulkan or OpenGL. This file is the frame side: the ImGui
 // context, the Win32 platform backend on the game window, gamepad navigation from GyroLib's selected controller, input
@@ -229,9 +233,9 @@ int32_t api_create(gl_context* ctx, void* hwnd, g4a_log_fn log_fn, const g4a_set
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;  // no imgui.ini in the game folder (nor reading another ImGui user's)
     io.LogFilename = nullptr;
-    // As GyroLib's demo integrates this panel: its scalable default font, keyboard and gamepad navigation, and the
+    // As GyroLib's demo integrates this panel: its fonts (Latin, Cyrillic, Chinese), keyboard and gamepad navigation, and the
     // game owns the OS cursor.
-    io.Fonts->AddFontDefaultVector();
+    gl_panel_add_fonts();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad |
                       ImGuiConfigFlags_NoMouseCursorChange;
     ImGui::StyleColorsDark();
@@ -450,8 +454,10 @@ int32_t api_dxgi_present(void* swapchain, uint32_t color_space) {
         IUnknown* device = nullptr;
         api = -1;
         if (SUCCEEDED(sc->QueryInterface(__uuidof(IDXGISwapChain), reinterpret_cast<void**>(&dxgi)))) {
-            if (SUCCEEDED(dxgi->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device)))) api = 11;
-            else if (SUCCEEDED(dxgi->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device)))) api = 10;
+            // D3D10 first: Windows' D3D10 devices answer for ID3D11Device too, and a panel drawn that way doesn't show
+            // (Call of Juarez DX10); D3D11 devices don't answer for ID3D10Device.
+            if (SUCCEEDED(dxgi->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device)))) api = 10;
+            else if (SUCCEEDED(dxgi->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device)))) api = 11;
             if (device) device->Release();
             dxgi->Release();
         }

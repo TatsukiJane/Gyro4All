@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gfgerard and the Gyro4All contributors
+// Additional permissions under GNU GPL version 3 section 7: see COPYING.md
+
 // Unit tests for the parts of Gyro4All that need no game: the Unreal module's game profile (ue_profile.cpp), the
 // core's Match=Camera choice (camera_match.hpp), FOV conversion (fov.hpp), stick fallback (stick_fallback.cpp,
 // stick_response.cpp), stick camera (stick_camera.cpp), sensor-time pacing (sensor_pacer.cpp), the Unity profile and
@@ -11,6 +15,7 @@
 #include "fusion_camera.hpp"
 #include "gyro_when.hpp"
 #include "illusion_camera.hpp"
+#include "menu_chord.hpp"
 #include "sensor_pacer.hpp"
 #include "stick_camera.hpp"
 #include "stick_fallback.hpp"
@@ -27,6 +32,8 @@
 #include "zoom.hpp"
 #if defined(_M_X64)
 #include "insomniac_camera.hpp"
+#include "nms_camera.hpp"
+#include "nms_ship.hpp"
 #include <cstring>
 #include <unordered_map>
 #endif
@@ -58,7 +65,113 @@ int g_failed = 0, g_checks = 0;
         }                                                                          \
     } while (0)
 
+void test_menu_chord() {
+    MenuChord chord;
+    CHECK(!chord.update(true, true, true));   // already held when input becomes available
+    CHECK(!chord.update(true, false, false));
+    CHECK(!chord.update(true, true, false));  // one button, or the two buttons on separate controllers
+    CHECK(chord.update(true, true, true));
+    CHECK(!chord.update(true, true, true));
+    CHECK(!chord.update(true, true, false));  // releasing one button does not rearm the shortcut
+    CHECK(!chord.update(true, true, true));
+    CHECK(!chord.update(true, false, false));
+    CHECK(!chord.update(false, false, false)); // device/focus loss or disabled in settings
+    CHECK(!chord.update(true, true, true));
+    CHECK(!chord.update(true, false, false));
+    CHECK(chord.update(true, true, true));
+}
+
 #if defined(_M_X64)
+void test_nms_camera() {
+    std::printf("No Man's Sky: camera gate, local yaw axis and pitch limits\n");
+    using namespace gyro4all::nms;
+    using View = gyro4all::nms::View;
+    const auto fallback = stick_fallback_frame(false);
+    CHECK(fallback.in_game && fallback.view_id == 1 && fallback.no_camera);
+    CHECK(!fallback.no_camera_for_now && !fallback.cursor);
+    CHECK(stick_fallback_frame(true).cursor);
+
+    CHECK(on_foot_view(16, 1) == View::FirstPerson);
+    CHECK(on_foot_view(16, 0) == View::None);
+    CHECK(on_foot_view(16, 2) == View::None);
+    CHECK(on_foot_view(64, 1) == View::ThirdPerson);
+    CHECK(on_foot_view(32, 1) == View::None); // ship camera
+    CHECK(on_foot_view(64, 0) == View::None);
+    CHECK(on_foot_view(16 | 64, 1) == View::None);
+
+    constexpr std::array<uint64_t, 3> types{0x0000A00000005208, 0x800010000A000000, 0x0000008000000180};
+    CHECK(component_slot(types, 136) == 11u);
+    CHECK(!component_slot(types, 139));
+    CHECK(!component_slot(types, 192));
+    CHECK(cockpit_view(16, true));
+    CHECK(!cockpit_view(32, true));
+    CHECK(!cockpit_view(16, false));
+    CHECK(!cockpit_view(16 | 32, true));
+    CHECK(!cockpit_view(64, true));
+
+    CHECK(exocraft_view(32, 0) == View::Roamer);
+    CHECK(exocraft_view(32, 6) == View::Minotaur);
+    for (uint32_t type = 1; type <= 5; ++type) CHECK(exocraft_view(32, type) == View::Exocraft);
+    CHECK(exocraft_view(32, 7) == View::None);
+    CHECK(exocraft_view(16, 6) == View::None);
+    CHECK(exocraft_view(64, 6) == View::None);
+
+    const auto mixed = add_ship_input({0.75f, -0.5f}, {0.5f, 0.25f});
+    CHECK(mixed.yaw == 1.0f && mixed.pitch == -0.25f);
+    CHECK(add_ship_input({0.25f, 1.5f}, {0.0f, 0.5f}).pitch == 1.5f);
+    const auto look_up = advance_cockpit_look({0.25f, 0.5f}, 45.0f, 45.0f, 90, 60);
+    CHECK(look_up.yaw == 0.75f && look_up.pitch == 1.0f);
+    const auto look_down = advance_cockpit_look({0.0f, -0.5f}, -45.0f, 0.0f, 90, 60);
+    CHECK(look_down.pitch == -1.0f);
+    const auto exocraft_look = advance_cockpit_look({}, 5.0f, -10.0f, 20, 20);
+    CHECK(exocraft_look.yaw == -0.5f && exocraft_look.pitch == 0.25f);
+    CockpitFrame cockpit;
+    const gyro4all::nms::Camera exocraft_camera{1, View::ExocraftCockpit, 2};
+    cockpit.update(exocraft_camera, false);
+    cockpit.offset = exocraft_look;
+    cockpit.update(exocraft_camera, true);
+    CHECK(!cockpit.accepts_gyro && cockpit.offset.yaw == exocraft_look.yaw);
+    cockpit.update(exocraft_camera, false);
+    CHECK(cockpit.accepts_gyro && cockpit.offset.pitch == exocraft_look.pitch);
+    cockpit.update({3, View::ShipFreeLook, 2}, false);
+    CHECK(cockpit.offset.yaw == 0 && cockpit.offset.pitch == 0);
+    cockpit.offset = exocraft_look;
+    cockpit.update({}, false);
+    CHECK(!cockpit.accepts_gyro && cockpit.offset.yaw == 0 && cockpit.offset.pitch == 0);
+
+    const auto held_look = advance_cockpit_look(exocraft_look, 0.0f, 0.0f, 20, 20);
+    CHECK(held_look.yaw == exocraft_look.yaw && held_look.pitch == exocraft_look.pitch);
+    const auto exocraft_limit = advance_cockpit_look(exocraft_look, 30.0f, -30.0f, 20, 20);
+    CHECK(exocraft_limit.yaw == -1.0f && exocraft_limit.pitch == 1.0f);
+    CHECK(!valid_cockpit_range(0) && !valid_cockpit_range(181));
+
+    const auto orbit = turn_orbit({30, -10}, 5, 8);
+    CHECK(orbit && orbit->yaw == 38 && orbit->pitch == -5);
+    for (const View vehicle : {View::Minotaur, View::Roamer, View::Exocraft}) {
+        const auto vehicle_orbit = turn_orbit({30, -10}, 5, 8, vehicle);
+        CHECK(vehicle_orbit && vehicle_orbit->yaw == 22 && vehicle_orbit->pitch == -5);
+    }
+    const auto at_top = turn_orbit({350, 88}, 5, 15);
+    CHECK(at_top && at_top->yaw == 5 && at_top->pitch == 89);
+    const auto at_bottom = turn_orbit({30, -88}, -5, 0);
+    CHECK(at_bottom && at_bottom->pitch == -89);
+
+    constexpr Direction up{0, 0, 1};
+    const Look current{{1, 0, 0}, 3};
+    const auto turn = turn_look(current, up, 8, 90);
+    CHECK(turn.has_value());
+    if (turn) {
+        CHECK(std::abs(turn->direction.x) < 0.00001f);
+        CHECK(std::abs(turn->direction.y + 1) < 0.00001f);
+        CHECK(turn->direction.z == 0);
+        CHECK(turn->pitch == -5);
+    }
+    CHECK(limit_pitch(3, 100) == 68);
+    CHECK(limit_pitch(3, -100) == -81);
+    CHECK(!turn_look(current, Direction{0, 0, 0}, 0, 8));
+    CHECK(!turn_look({{0, 0, 1}, 3}, up, 0, 8));
+}
+
 void test_insomniac_camera(const insomniac::CameraLayout& layout, const insomniac::CameraLayout& fixture,
                            const insomniac::CameraLayout& other) {
     constexpr uintptr_t image = 0x140000000;
@@ -70,10 +183,10 @@ void test_insomniac_camera(const insomniac::CameraLayout& layout, const insomnia
     const uintptr_t slot = slots + 16 * ((descriptor >> 4) & 3);
     std::unordered_map<uintptr_t, uint64_t> memory{
         {views, table}, {views + 0xB0, 1}, {views + 0x106, 0}, {table, node},
-        {node, image + fixture.camera_node_vtable}, {node + 8, 1}, {node + 0xB8, 0x00300002},
-        {image + fixture.actor_pool_pointer, pool}, {pool_count, 3}, {actor + 0x10, 3},
+        {node, image + fixture.camera_node_vtable}, {node + 8, 1}, {node + fixture.node_handle, 0x00300002},
+        {image + fixture.actor_pool_pointer, pool}, {pool_count, 3}, {actor + fixture.actor_generation, 3},
         {actor + 0x80, slots}, {actor + 0x88, 4}, {slot, descriptor}, {slot + 8, mover},
-        {mover, image + fixture.follow_mover_vtable},
+        {mover, image + fixture.mover_vtables[0]},
     };
     const auto read = [&memory](uintptr_t address, auto& out) {
         const auto it = memory.find(address);
@@ -83,9 +196,9 @@ void test_insomniac_camera(const insomniac::CameraLayout& layout, const insomnia
     };
     CHECK(insomniac::active_camera(image, layout, read).mover == mover);
     CHECK(!insomniac::active_camera(image, other, read).mover);
-    memory[actor + 0x10] = 4;
+    memory[actor + fixture.actor_generation] = 4;
     CHECK(!insomniac::active_camera(image, layout, read).mover);
-    memory[actor + 0x10] = 3;
+    memory[actor + fixture.actor_generation] = 3;
     memory[pool_count] = 2;
     CHECK(!insomniac::active_camera(image, layout, read).mover);
     memory[pool_count] = 3;
@@ -95,18 +208,136 @@ void test_insomniac_camera(const insomniac::CameraLayout& layout, const insomnia
     memory[node + 8] = 2;
     CHECK(!insomniac::active_camera(image, layout, read).mover);
     memory[node + 8] = 1;
-    memory[mover] = image + other.follow_mover_vtable;
-    CHECK(!insomniac::active_camera(image, layout, read).mover);
-    memory[mover] = image + fixture.follow_mover_vtable;
+    memory[mover] = image + other.mover_vtables[0];
+    uintptr_t unlisted = 0;
+    CHECK(!insomniac::active_camera(image, layout, read, &unlisted).mover);
+    CHECK(unlisted == mover);
+    memory[mover] = image + fixture.mover_vtables[0];
     CHECK(insomniac::active_camera(image, layout, read).mover == mover);
+
+    // A blend: the mover is the target camera's, the view stays the blend node's.
+    constexpr uintptr_t blend = 0x70000;
+    memory[table] = blend;
+    memory[blend] = image + 0x1000;
+    memory[blend + 8] = 2;
+    memory[blend + 0x100] = node;
+    const auto blended = insomniac::active_camera(image, layout, read);
+    CHECK(blended.mover == (fixture.blend_target ? mover : 0));
+    CHECK(blended.node == (fixture.blend_target ? blend : 0));
+    memory[blend + 0x100] = blend;  // a cycle ends
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+}
+
+// Sunset Overdrive: one record per view in a flat array, its camera actor's handle first.
+void test_insomniac_view_array() {
+    constexpr insomniac::CameraLayout layout = insomniac::kSunsetOverdriveCamera;
+    constexpr uintptr_t image = 0x140000000, views = image + 0x37ABED0;
+    constexpr uintptr_t record = 0x30000, pool = 0x40000, mover = 0x50000, components = 0x60000;
+    constexpr uintptr_t actor = pool + 0xA0 * 2;
+    std::unordered_map<uintptr_t, uint64_t> memory{
+        {views + 8, record}, {views + 0x18, 1}, {record, 0x00300002}, {image + 0x4278FD0, pool}, {image + 0x4278FEC, 3},
+        {actor + 0x10, 3}, {actor + 0x88, 0}, {actor + 0x68, components}, {actor + 0x70, 1},
+        {components, image + 0x3C8DD30}, {components + 8, mover}, {mover, image + 0x24E3380},
+    };
+    const auto read = [&memory](uintptr_t address, auto& out) {
+        const auto it = memory.find(address);
+        if (it == memory.end()) return false;
+        std::memcpy(&out, &it->second, sizeof out);
+        return true;
+    };
+    const auto camera = insomniac::active_camera(image, layout, read);
+    CHECK(camera.mover == mover);
+    CHECK(camera.node == record);
+    CHECK(camera.actor_handle == 0x00300002);
+    CHECK(camera.actor == actor);
+    memory[components] = image + 0x3C8DB10;  // the list has StrafeCameraMover under its own class, not LookCameraMover's
+    CHECK(insomniac::active_camera(image, layout, read).mover == mover);
+    memory[mover] = image + 0x24E1170;  // another component
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+    memory[mover] = image + 0x24E3380;
+    memory[views + 0x18] = 2;  // split views
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+    memory[views + 0x18] = 1;
+    memory[record] = 0;  // title screen: no camera actor
+    CHECK(!insomniac::active_camera(image, layout, read).mover);
+
+    constexpr uintptr_t hud = 0x70000;
+    CHECK(!insomniac::weapon_wheel_open(image, layout, read));  // no HUD yet
+    memory[image + 0x420F1C8] = hud;
+    memory[hud + 0x1528] = hud;
+    memory[hud + 0x1534] = 0;
+    CHECK(!insomniac::weapon_wheel_open(image, layout, read));
+    memory[hud + 0x1534] = 1;
+    CHECK(insomniac::weapon_wheel_open(image, layout, read));
+    CHECK(!insomniac::weapon_wheel_open(image, insomniac::kRiftApartCamera, read));
+    memory[hud + 0x1528] = 0;  // not that control
+    CHECK(!insomniac::weapon_wheel_open(image, layout, read));
+}
+
+void test_insomniac_recentring() {
+    constexpr insomniac::CameraLayout layout = insomniac::kSunsetOverdriveCamera;
+    constexpr uintptr_t image = 0x140000000, actor = 0x30000, list = 0x40000, follower = 0x50000, facing = 0x60000;
+    std::unordered_map<uintptr_t, uint8_t> memory;
+    const auto write = [&memory](uintptr_t address, const auto& value) {
+        for (size_t i = 0; i < sizeof value; ++i) memory[address + i] = reinterpret_cast<const uint8_t*>(&value)[i];
+        return true;
+    };
+    const auto read = [&memory](uintptr_t address, auto& out) {
+        for (size_t i = 0; i < sizeof out; ++i) {
+            const auto it = memory.find(address + i);
+            if (it == memory.end()) return false;
+            reinterpret_cast<uint8_t*>(&out)[i] = it->second;
+        }
+        return true;
+    };
+    const auto number = [&read](uintptr_t address) {
+        float value = NAN;
+        read(address, value);
+        return value;
+    };
+    write(actor + 0x68, list);
+    write(actor + 0x70, uint16_t{2});
+    write(list + 8, follower);
+    write(list + 24, facing);
+    write(image + 0x427CE88, 100.0);
+    write(follower, image + 0x24E23B8);
+    write(follower + 0x10C, 20.0f);
+    write(facing, image + 0x24E20F8);
+    write(facing + 0x7C, 1.5f);
+    write(facing + 0x80, 0.5f);
+    write(facing + 0x98, 0.0f);
+    write(facing + 0x9C, 90.0f);
+    write(facing + 0xC1, uint8_t{0});
+    write(facing + 0xC2, uint8_t{1});
+    CHECK(insomniac::hold_recentring(image, layout, actor, read, write) == 0);  // the stick wouldn't stop it
+    CHECK(number(facing + 0x9C) == 90 && number(facing + 0x7C) == 1.5f);
+    CHECK(std::abs(number(follower + 0x10C) - 100.05f) < 0.001f);
+    write(follower + 0x10C, 103.0f);  // the game's own longer wait
+    write(facing + 0xC1, uint8_t{1});
+    CHECK(insomniac::hold_recentring(image, layout, actor, read, write) == facing);
+    CHECK(number(follower + 0x10C) == 103);
+    CHECK(number(facing + 0x98) == 0.5f && number(facing + 0x9C) == 100 && number(facing + 0x7C) == 0 && number(facing + 0x80) == 0);
+    write(facing + 0x98, 2.0f);
+    CHECK(insomniac::hold_recentring(image, layout, actor, read, write) == facing && number(facing + 0x98) == 2);
+    CHECK(insomniac::hold_recentring(image, insomniac::kRiftApartCamera, actor, read, write) == 0);
 }
 
 void test_insomniac() {
     std::printf("Insomniac: the primary player view must own a live FollowCameraMover\n");
-    constexpr insomniac::CameraLayout remastered{0x60444D0, 0x7A44380, 0x7A4439C, 0x6D04170, 0x3CF3730, 0x3871FD8};
-    constexpr insomniac::CameraLayout miles{0x6A4B920, 0x83FA000, 0x83FA01C, 0x7763C20, 0x43E9A00, 0x3DC8708};
+    constexpr insomniac::CameraLayout remastered{0x60444D0, 0x7A44380, 0x7A4439C, 0x6D04170, 0x3CF3730, {0x3871FD8}};
+    constexpr insomniac::CameraLayout miles{0x6A4B920, 0x83FA000, 0x83FA01C, 0x7763C20, 0x43E9A00, {0x3DC8708}};
     test_insomniac_camera(insomniac::kRemasteredCamera, remastered, insomniac::kMilesMoralesCamera);
     test_insomniac_camera(insomniac::kMilesMoralesCamera, miles, insomniac::kRemasteredCamera);
+    test_insomniac_camera(insomniac::kRiftApartCamera, insomniac::kRiftApartCamera, insomniac::kRemasteredCamera);
+
+    test_insomniac_view_array();
+    test_insomniac_recentring();
+
+    CHECK(insomniac::unzoomed_fov(0, 69, 77, 77) == 77);   // traversal: not zoomed
+    CHECK(insomniac::unzoomed_fov(0, 69, 69, 77) == 69);   // on foot, after a traversal
+    CHECK(insomniac::unzoomed_fov(0, 69, 50, 77) == 69);   // aiming
+    CHECK(insomniac::unzoomed_fov(0, 0, 50, 77) == 77);    // no on-foot FOV: the widest held
+    CHECK(insomniac::unzoomed_fov(80, 69, 77, 77) == 80);  // ZoomReferenceFOV=
 
     const auto turned = insomniac::turn({0, 0}, 5, 6);
     CHECK(std::abs(turned.yaw + 0.10472f) < 0.00001f);
@@ -114,6 +345,12 @@ void test_insomniac() {
     const auto clamped = insomniac::turn({-3.1f, 0}, -95, 10);
     CHECK(clamped.yaw > 3.0f);
     CHECK(std::abs(clamped.pitch - 1.48353f) < 0.00001f);
+
+    const auto range = insomniac::pitch_range(-0.6981317f, 1.2217305f);  // Rift Apart on foot: 40 up, 70 down
+    CHECK(std::abs(insomniac::limit_pitch(0, 90, range) - 40) < 0.001);
+    CHECK(std::abs(insomniac::limit_pitch(0, -90, range) + 70) < 0.001);
+    CHECK(insomniac::pitch_range(0, 0).up == insomniac::kPitchLimit);
+    CHECK(insomniac::pitch_range(NAN, 1).down == -insomniac::kPitchLimit);
 }
 #endif
 
@@ -1135,6 +1372,25 @@ void test_stick_fallback_starts_the_right_way() {
     CHECK(s.yaw - yaw > 10 && s.pitch - pitch > 3);
 }
 
+// The game steers the camera against a slow gyro turn by about as much (Sunset Overdrive: 0.1 degrees a frame each).
+void test_stick_fallback_game_steering() {
+    const auto starts = [](bool keeps_writes, bool told) {
+        StickFallback fb;
+        double yaw = 0;
+        uint64_t t = 1;
+        for (int i = 0; i < 60; ++i) {
+            t += 6'000'000;
+            fb.frame(true, 0, yaw, 1, false, t, told ? 0.11 : 0);
+            fb.turn(0, -0.12, true);
+            yaw += 0.11 + (keeps_writes ? -0.12 : 0);
+        }
+        return fb.active();
+    };
+    CHECK(starts(true, false));   // unknown steering passes for undone writes
+    CHECK(!starts(true, true));
+    CHECK(starts(false, true));   // writes really undone
+}
+
 void test_stick_fallback_ends_when_writes_last_again() {
     StickSim s;
     s.undoes = true;
@@ -1900,6 +2156,7 @@ void test_unity_profile() {
     CHECK(profile.object_type == "RoR2.CameraRigController" && profile.camera_field == "sceneCam");
     CHECK(profile.path.size() == 3 && profile.path[1] == "DebugGetInstanceData(@)" && profile.path[2] == "pitchYaw");
     CHECK(profile.pitch_limit == 85);
+    CHECK(profile.zoom_camera_field.empty());
     CHECK(profile.probe);
     CHECK(profile.pitch_per_degree == -1 && profile.yaw_per_degree == 1);  // Unity's Euler convention by default
     // Two separate floats, with their own units; the camera is optional.
@@ -1911,6 +2168,10 @@ void test_unity_profile() {
     CHECK(separate.pitch_path.size() == 1 && separate.yaw_path.size() == 2 && separate.yaw_path[1] == "yaw");
     CHECK(std::abs(separate.pitch_per_degree - 0.0174533) < 1e-9 && separate.yaw_per_degree == -1);
     CHECK(!(separate == profile) && load_unity_profile(floats) == separate);
+    write_file(floats, "[Unity]\r\nObjectType=Look\r\nPitchPath=_pitch\r\nYawPath=_yaw\r\nZoomCameraField=worldCam\r\n");
+    CHECK(load_unity_profile(floats).zoom_camera_field == "worldCam");
+    write_file(floats, "[Unity]\r\nObjectType=Look\r\nYawObjectType=Body\r\nPitchPath=_pitch\r\nYawPath=state.yaw\r\n"
+                       "PitchPerDegree=0.0174533\r\nYawPerDegree=-1\r\n");
     CHECK(!separate.pitch_transform && !separate.yaw_from_camera);
     // Valheim keeps pitch in degrees and yaw in a UnityEngine.Quaternion on the same player.
     write_file(floats, "[Unity]\r\nObjectType=Player\r\nPitchPath=m_lookPitch\r\nYawQuaternionPath=m_lookYaw\r\n"
@@ -2362,13 +2623,16 @@ void test_illusion_camera() {
     for (uint32_t mode : {1u, 3u, 5u, 7u, 9u, 10u, 11u, 12u}) CHECK(is_aim_mode(mode));
     for (uint32_t mode : {0u, 2u, 4u, 6u, 8u, 13u, 14u, 15u, 0xFFFFFFFFu}) CHECK(!is_aim_mode(mode));
     CHECK(is_reference_mode(0) && is_reference_mode(2) && !is_reference_mode(8) && !is_reference_mode(9));
-    const auto name = [](const char* text) {
+    const auto item = [](const char* text) {
         char raw[32] = {};
         memcpy(raw, text, std::min(strlen(text), sizeof raw));
-        return weapon_name(raw);
+        return item_name(raw);
     };
+    CHECK(is_weapon(item("Remington 870")) && !is_weapon(item("Prazdne ruce")) && !is_weapon(item("")));
+    CHECK(item("Colt 1911") == "Colt 1911" && item("\x01junk").empty());
+    CHECK(item("0123456789abcdef0123456789abcdefXX") == "0123456789abcdef0123456789abcdef");  // no terminator: 32 bytes
+    const auto name = [&](const char* text) { return weapon_name(item(text)); };
     CHECK(name("Prazdne ruce") == "Fists" && name("Remington 870") == "Remington 870" && name("\x01junk").empty());
-    CHECK(name("0123456789abcdef0123456789abcdefXX") == "0123456789abcdef0123456789abcdef");  // no terminator: 32 bytes
     // GyroOffWeapons=: names as the module gives them, any case.
     const std::vector<std::string> off = gyro4all::split(" fists , Baseball Bat", ',');
     CHECK(gyro4all::list_has(off, name("Prazdne ruce")) && gyro4all::list_has(off, "BASEBALL BAT") &&
@@ -2422,11 +2686,13 @@ void test_fusion_camera() {
 }
 
 void run_profile_trigger_tests(int& checks, int& failed);
+void run_trigger_trace_tests(int& checks, int& failed);
 void run_update_rotation_x86_tests(int& checks, int& failed);  // update_rotation_x86_tests.cpp
 void run_manager_tests(int& checks, int& failed);              // manager_tests.cpp
 void run_hooks_tests(int& checks, int& failed);  // hooks_tests.cpp
 
 int main() {
+    test_menu_chord();
     test_slot_set_aside();
     test_illusion_camera();
     test_gyro_when();
@@ -2438,6 +2704,7 @@ int main() {
     CHECK(!decima::is_hzd_remastered_executable(L"HorizonZeroDawnRemasteredLauncher.exe"));
 #if defined(_M_X64)
     test_insomniac();
+    test_nms_camera();
 #endif
     test_unity_pitch_state();
     test_unity_profile();
@@ -2493,6 +2760,7 @@ int main() {
     test_stick_fallback_not_when_writes_last();
     test_stick_fallback_not_at_pitch_limit();
     test_stick_fallback_starts_the_right_way();
+    test_stick_fallback_game_steering();
     test_stick_fallback_ends_when_writes_last_again();
     test_stick_fallback_ends_on_another_camera();
     test_stick_fallback_gives_up_without_effect();
@@ -2537,6 +2805,7 @@ int main() {
     test_surface_turn_straight_up_a_wall();
     test_xinput_path();
     run_profile_trigger_tests(g_checks, g_failed);
+    run_trigger_trace_tests(g_checks, g_failed);
     run_update_rotation_x86_tests(g_checks, g_failed);
     run_manager_tests(g_checks, g_failed);
     run_hooks_tests(g_checks, g_failed);
