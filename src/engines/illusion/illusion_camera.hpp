@@ -35,9 +35,6 @@ inline std::string item_name(const char (&raw)[32]) {
 // Empty hands are an item too, "Prazdne ruce" (Czech). An unknown item (empty name) counts as no weapon.
 inline bool is_weapon(const std::string& item) { return !item.empty() && item != "Prazdne ruce"; }
 
-// The name GyroOffWeapons= and the weapon list use: empty hands are "Fists".
-inline std::string weapon_name(const std::string& item) { return item == "Prazdne ruce" ? "Fists" : item; }
-
 // An angle in radians to [-pi, pi], as the game keeps its yaw.
 inline float wrap_pi(float radians) {
     const float pi = std::numbers::pi_v<float>;

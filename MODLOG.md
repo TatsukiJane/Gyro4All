@@ -186,6 +186,12 @@ cameras, cutscenes, DLC, other stores.
 
 ## Findings
 
+- 2026-12-18 **Mafia II: Definitive Edition: only the "Weapon in hand" view; its `GyroOffWeapons=` list is gone.** After
+  the merge of `origin/main` (v1.16.0) the module had both the author's weapon view and our weapon name for
+  `GyroOffWeapons=` (2026-12-13). The user asked to keep the view only: the module no longer reports `EngineFrame::weapon`
+  (`weapon_name` removed), and the profile, which only set `GyroOffWeapons=Fists`, is deleted. The gyro is now on with
+  empty hands unless the player turns it off in the default view. `GyroOffWeapons=` itself stays for Unreal games; the
+  module still reports aiming and person 3. Unit tests pass (x64, x86); not run in game.
 - 2026-12-13 **Gyro by situation in the F10 settings window, aiming and person switches** (branch
   `weapon-gyro-rules`). `GyroAiming=` / `GyroNotAiming=` / `GyroFirstPerson=` / `GyroThirdPerson=` (default 1,
   rule in `core/gyro_when.hpp`); `EngineFrame::aiming` (-1 = the engine can't tell: LT held counts) and `person`

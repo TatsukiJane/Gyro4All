@@ -166,7 +166,6 @@ public:
         }
         f.paused = now - clock_ran_ > kPausedMs;
         f.zoom_fov = zoom_fov(state);
-        f.weapon = weapon_name(item_);  // item_: weapon_in_hand() above just read it
         f.person = 3;
         // Aiming: the player camera's mode says it; the cover camera has no mode (LT counts there).
         if (uint32_t mode = 0; !cover_ && mem::rd(state + kMode, mode)) f.aiming = is_aim_mode(mode) ? 1 : 0;

@@ -2631,12 +2631,10 @@ void test_illusion_camera() {
     CHECK(is_weapon(item("Remington 870")) && !is_weapon(item("Prazdne ruce")) && !is_weapon(item("")));
     CHECK(item("Colt 1911") == "Colt 1911" && item("\x01junk").empty());
     CHECK(item("0123456789abcdef0123456789abcdefXX") == "0123456789abcdef0123456789abcdef");  // no terminator: 32 bytes
-    const auto name = [&](const char* text) { return weapon_name(item(text)); };
-    CHECK(name("Prazdne ruce") == "Fists" && name("Remington 870") == "Remington 870" && name("\x01junk").empty());
-    // GyroOffWeapons=: names as the module gives them, any case.
+    // GyroOffWeapons=: names as an engine module gives them, any case.
     const std::vector<std::string> off = gyro4all::split(" fists , Baseball Bat", ',');
-    CHECK(gyro4all::list_has(off, name("Prazdne ruce")) && gyro4all::list_has(off, "BASEBALL BAT") &&
-          !gyro4all::list_has(off, "Fist") && !gyro4all::list_has(off, name("Colt 1911")));
+    CHECK(gyro4all::list_has(off, "Fists") && gyro4all::list_has(off, "BASEBALL BAT") &&
+          !gyro4all::list_has(off, "Fist") && !gyro4all::list_has(off, "Colt 1911"));
     CHECK(wrap_pi(1.0f) == 1.0f && wrap_pi(-3.0f) == -3.0f);
     CHECK(std::fabs(wrap_pi(3.2f) - (3.2f - 6.2831853f)) < 1e-5f);
     CHECK(std::fabs(wrap_pi(-3.2f) - (6.2831853f - 3.2f)) < 1e-5f);
