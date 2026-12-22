@@ -49,6 +49,10 @@ This page is for the curious, for adding support for a new game, and for develop
     game builds it from and writes it into a [`[Unity]` profile](#unity-camera-profiles). Until it finds one, the gyro
     goes to the game as right-stick input.
   - A camera that never answers look input (a fixed scene camera), or an orthographic one, is left alone.
+- **Godot** (4.1 and later, 64-bit): the gyro turns the node rotations or script variables that turn the active `Camera3D`,
+  found by an automatic search. Turn the camera with the stick or mouse and let it rest, twice or so: the search compares
+  every node rotation and script variable before and after, tests the ones that followed with a 2 degree turn, and saves the
+  result in the [`[Godot]` profile](#godot-camera-profiles). Until then the gyro goes to the game as right-stick input.
 - **Custom cameras** (vehicle views, camera components, C++ camera state reached by raw offset) are described in a
   [game profile](#game-profiles).
 
@@ -291,7 +295,7 @@ Missing or invalid values bypass compensation for that update.) Where the FOV co
 | Unreal Engine 3 | The displayed `Camera CameraCache.FOV` (the `TPOV` struct's `FOV`, the final POV), converted with the game window's client aspect. Games without the reflected `Camera.CameraCache` / `TPOV.FOV` properties get no compensation (the setting stays in the panel but never engages). |
 | Unity | `Camera.fieldOfView` (vertical), or a `[Unity]` profile's `ZoomReference` for the unzoomed one. |
 | Glacier (HITMAN 3) | The third-person camera controller's FOV (a float it keeps at +0x200), converted from horizontal with the game window's client aspect. Without `ZoomReferenceFOV=`, the unzoomed reference is the widest FOV seen since the controller was found (aiming only narrows the FOV in HITMAN 3). |
-| Illusion (Mafia II: Definitive Edition) | The player camera state's current FOV (and the cover camera state's in cover), converted from horizontal with the game window's client aspect. Without `ZoomReferenceFOV=`, the unzoomed reference is the last settled FOV of a camera mode that neither aims nor sprints. |
+| Naughty Dog (The Last of Us Part I) | The active CameraManager displayed FOV and perspective projection scales. The unzoomed reference is the configured strafe FOV with the live global FOV scale, confirmed in free view and retained across aim. Automatic compensation verified for ordinary aim; scope optics still need testing. |
 | Glacier (007 First Light) | None: its orbit and transition cameras have no known FOV source, so its view declares no zoom support. |
 | Illusion (Mafia II: Definitive Edition) | The player camera state's current FOV (and the cover camera state's in cover), converted from horizontal with the game window's client aspect. Without `ZoomReferenceFOV=`, the unzoomed reference is the last settled FOV of a camera mode that neither aims nor sprints. |
 | Fusion (Mafia: Definitive Edition) | The camera's on-screen FOV, converted from horizontal with the game window's client aspect. Without `ZoomReferenceFOV=`, the unzoomed reference is the last FOV that stood still on foot without aiming. |
@@ -482,6 +486,7 @@ Besides any `Gyro4All.ini` setting:
 | `Offsets=` | Raw `FRotator` offsets instead, for C++ state that isn't reflected, e.g. `Offsets=0x2A0,0x420`. All of them get the turn. |
 | `RotatorSize=` | `24` = double rotator (UE5), `12` = float rotator (UE4). |
 | `PitchObject=`, `PitchProperty=` | This view turns yaw only; its pitch goes into this other rotation. For a camera that keeps yaw and pitch in two objects (AMID EVIL: `ControlRotation` turns the character, the camera component the pitch): `PitchObject=Pawn.Camera`, `PitchProperty=RelativeRotation`. Same syntax as `Object=` / `Property=`. For raw state: `PitchOffsets=0x2A0` and `PitchRotatorSize=12` instead of `PitchProperty`. Without `PitchObject`, the pitch rotation is on the view's own object. The probe writes these when the camera's yaw followed one rotation and its pitch another. |
+| `PitchFunction=` | With `PitchProperty=`: the pitch is turned by calling this reflected function of the pitch object, as `Function=` does for the view; `PitchProperty=` is then only read. For a component whose `RelativeRotation` keeps a write but doesn't turn the camera (Roboquest's spring arm): `PitchFunction=K2_AddLocalRotation`. The pitch stops at 89 degrees up or down. |
 | `PitchView=1` | Older form: this view turns yaw only; its pitch goes into view 1's rotation. The probe writes it for a yaw-only camera when it found no rotation for the pitch. |
 
 **How the rotation is written**
@@ -524,6 +529,30 @@ Object=Camera.@SBZClampCameraRotationModifier
 Offsets=0x68
 RotatorSize=24
 ```
+
+### Godot camera profiles
+
+Written by the automatic search, one section per camera: `[Godot]`, `[Godot.2]`... up to `[Godot.16]`. Delete a section to
+search that camera again.
+
+```ini
+[Godot]
+Camera=res://content/player/Player.tscn::Head/Camera3D
+Yaw=../..|target_rotation|y|-0.0174532925
+Pitch=../..|target_rotation|x|0.0174532925
+```
+
+| Key | Meaning |
+|---|---|
+| `Camera` | The scene the camera belongs to and its path in it (or its whole path, for a camera made by a script). |
+| `Yaw`, `Pitch` | `node\|property\|component\|units per degree`. The node's path is from the camera, or absolute for one elsewhere (an autoload). The property is `rotation` or a script variable (`state:yaw` = `yaw` of the object in `state`). Component: `x`, `y`, or `-` for a plain number. Units per degree to the right, or up: `0.0174532925` for radians, `1` for degrees, negative when it counts the other way. More values after `;` are turned with the first (copies the script keeps). |
+| `Look` | Conditions that must all hold for the gyro to turn, separated by `;`: `node\|member\|value`, or `!node\|member\|value` for any other value. The member is a script variable or a method without arguments (`is_visible_in_tree()`). A condition whose node isn't in the scene is skipped. Applies as soon as the file is saved. |
+
+`GodotStates=1` in `Gyro4All.ini` finds conditions for `Look`: press F6 where the game doesn't let you look (a wheel, a
+cutscene, a conversation) and F8 in normal play. Each writes the scene's script variables to
+`Gyro4All\godot-states-<n>-state.txt` or `-play.txt`; look for the lines that differ between the two.
+
+`GodotTestTurn=1` in `Gyro4All.ini` turns each camera once by 10 degrees right and 5 towards level and logs what it did.
 
 ### Unity camera profiles
 
@@ -999,6 +1028,8 @@ the pitch in another object, e.g. the camera component's `RelativeRotation` (AMI
   pitch followed the camera's while their yaw stayed put (`pitch only ...` in `Gyro4All-probe.log`).
 - When the best rotation turns yaw only, it tests those with pitch turns alone
   (`probe test (pitch, round N): ...: MOVES THE CAMERA'S PITCH`).
+- A component's `RelativeRotation` that keeps the turn without moving the camera is tested again turned by the engine
+  (`K2_AddLocalRotation`), and learned with `PitchFunction=` if that works.
 - The one that passes twice becomes the view's `PitchObject=` / `PitchProperty=` (or `PitchOffsets=`). It is written
   into the view that already turns the yaw (usually `[View.Default]`; log: `probe: camera learned: yaw in ..., pitch
   in ...`), else into the new `Match=Camera` view.
@@ -1110,7 +1141,7 @@ Find the line you see (or the symptom) in the group it belongs to:
 - [Xbox controller translation](#log-xbox-controller-translation)
 - [PlayStation controllers read by the game](#log-playstation-controllers-read-by-the-game)
 - [Diagnostics settings](#log-diagnostics-settings)
-- Engines: [Unity](#log-unity), [RE Engine](#log-re-engine), [Genome](#log-genome),
+- Engines: [Unity](#log-unity), [Godot](#log-godot), [RE Engine](#log-re-engine), [Genome](#log-genome),
   [Glacier (007 First Light)](#log-glacier-007-first-light), [id Tech](#log-id-tech)
 
 ### Log: start-up and installation
@@ -1183,6 +1214,7 @@ Find the line you see (or the symptom) in the group it belongs to:
 | `status: stick fallback: stick (x, y), game's stick: ... (learnt, explains N% / saved for this game, learning / default, learning)` | Follows the status line while the fallback runs. |
 | `stick fallback test: forced on / detection only for a minute` | `StickFallbackTest=1` at work. |
 | `settings: StickFallback=0` | The fallback is off (never starts). With an engine that has no camera hook, `stick fallback: off (StickFallback=0), and the engine has no hook for this game's camera` follows, and the gyro turns nothing. |
+| `wgipad: the game's Windows.Gaming.Input Gamepad reads: panel shortcut kept from them` (or `RawGameController`) | The game loaded Windows.Gaming.Input and a controller is connected: from now on GyroLib's Start + Back panel shortcut is held back from the game's reads of that class. |
 | `dinputpad: stick fallback on the game's right stick (N-byte state, Z ..., Rz ...)` | The first time the fallback moves the right stick of a DirectInput controller the game reads, with the axis ranges the game set. |
 | `settings: StickCamera=1 (...): yaw ... deg/s, pitch ...` | The [stick camera](#stick-camera)'s settings, at start and each time `Gyro4All.ini` or the profile is saved. |
 | `stick camera: on (the controller shown as XInput)` / `on (the game's own controller reports)` | The right stick turns the camera through Gyro4All; the game reads it centred. |
@@ -1271,6 +1303,18 @@ starts, Gyro4All reads `WriteWatch` again every 500 ms. Set it to what to watch:
 
 No debugger is attached, so it also works on games with anti-debugging (Denuvo). The game slows down while it is armed,
 and the watch disarms itself after 100,000 hits (`too many hits`).
+
+### Log: Godot
+
+| Line | Meaning |
+|---|---|
+| `godot: Godot Engine v..., interface found in N ms` / `godot: no GDExtension interface in this exe` | The engine's interface was found, or not (Godot 3 or 4.0): then the gyro only goes to the game as right-stick input. |
+| `godot: camera <scene>::<path>` (`: turned through the profile's values`) | The active camera changed, and whether the profile has its values. |
+| `godot: search: yaw followed by ...` / `godot: search: test <value>: ...` | What moved with the camera, and the live test of each: `turns the camera`, `undone by the game` or `kept, but the camera doesn't follow`. |
+| `godot: camera ...: yaw ..., pitch ...` | What the gyro turns from now on, as saved in the profile. |
+| `godot: mouse mode ..., tree ..., player ..., ...` | The menu signals changed. The gyro stops while the mouse is free, the game or the player's node is paused, or a control has the pad's focus. |
+| `godot: Look=: the game doesn't let the player look (...)` / `all conditions hold` | A `Look` condition turned the gyro off, or back on. |
+| `godot: the player turned the camera but not the values the gyro turns: searching again` | The values aren't the look state any more (a game update?). |
 
 ### Log: Unity
 

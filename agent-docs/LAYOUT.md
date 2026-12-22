@@ -39,6 +39,10 @@ Moved out of AGENTS.md. Where each file lives and what it does.
     writing; F7 dump, `Probe=1`, `ProbeKey`, `AutoProbe`).
   - `unity_runtime.cpp`: the Mono and IL2CPP exports. `unity_path.cpp`: a profile's path to a value, type-checked.
   - `unity_profile.cpp`, `unity_aim.hpp`, `unity_candidates.hpp`, `unity_quat.hpp`: no game access, unit-tested.
+- `src/engines/godot/`: Godot 4.1+ (object library `gyro_godot`, x64 only), through the GDExtension interface found in the exe
+  (`godot_api.cpp`). `godot_search.cpp`: finds by itself which node rotations or script variables turn the active `Camera3D`
+  and tests them live; `godot_engine.cpp`: the camera, the view, the `[Godot]` profile sections; `godot_match.hpp`: no game
+  access, unit-tested.
 - `src/engines/unrealEngine/`: the Unreal Engine module (object library `gyro_unreal`).
   - `ue_engine.cpp`: `UnrealEngine` (detection, scene, profile views, applying the turn, follow check).
   - `ue_probe.cpp`: the camera probe (automatic captures, F7/F8, probe key and AutoProbe during play, live test,
@@ -64,7 +68,30 @@ Moved out of AGENTS.md. Where each file lives and what it does.
   Engine-neutral: `tools/camtrace/` (`guided.py`: sound-cued read-only search for the view's copies and sources, the
   first step; `camtrace.py`: copies of the view at fixed addresses, write tests, one-hit
   hardware write breakpoints through cdb, code references and signatures).
-- `src/manager/`: `Gyro4AllManager.exe` (x64 build only), the installer window shipped as its own zip. Never loaded by
+- `src/manager/`: `Gyro4AllManager.exe`, the installer window shipped as its own zip. C#, Avalonia on .NET 10, one self-contained
+  x64 exe for Windows and Wine/Proton (no WinUI 3, WinRT or icon fonts: they don't work there; `Core/Wine.cs` holds the differences); not part of the CMake build or of `winmm.dll`, never loaded by a game. Its version is read from `src/CMakeLists.txt`.
+  - `Core/`: no window, unit-tested (`tests/manager/`, xunit). `Stores.cs` (finds the games), `ExeFinder.cs` (which exe, so
+    which folder), `Catalog.cs` (GAMES.md's table and `games.json`), `Installer.cs`, `Online.cs` (notices, self-update),
+    `Report.cs`, `ManagerSettings.cs`, `Presets.cs` (named copies of a game's settings), `GameSettings.cs` (the Gyro4All.ini form's settings and the menu key),
+    `OldRuntime.cs` (a game's old `msvcp140*.dll`: same rule as `src/core/deps.cpp`, change both).
+  - **A setting added to the in-game window (`src/panel/settings_ui.cpp`) goes into `GameSettings.All` too**: a test compares
+    the keys, limits and defaults.
+  - `texts.json`: its texts in the in-game panel's languages, by the English text (`{0}` for each value). In the code a text
+    is `Tr("English")`, or `TrF($"... {value}")`; the markup is written in English (`Core/Texts.cs`). **A new or changed text
+    needs its row there**: a test fails on a missing, unused or incomplete one, and on a text the panel
+    (`src/panel/settings_text.hpp`) translates differently. A language added to the panel goes into `Texts.Languages` too.
+  - `games.json`: the games that need something else than `winmm.dll` next to their exe (`version.dll`, `gyro4all.asi`, another
+    folder). **Add a game's rule there when its GAMES.md notes ask for one**: a test checks the two against each other.
+  - It reads GAMES.md's table from its payload: keep its five columns, and name each game's exe (and folder) in backticks.
+  - `notes.json`: GAMES.md's status and notes in the same languages, by English sentence, each name in backticks a value
+    (`{0}`; `Catalog.Sentences` splits them). **A new or changed sentence there needs its row**: a test fails on a missing or
+    incomplete one. A sentence without a row shows in English.
+  - `src/manager/online-notices.json`: notices shown once at start, read from `main` on GitHub, so a push there publishes them to
+    every user. A list of `{"id", "title", "text", "url", "date", "until", "min_version", "max_version"}`; only `id` (never
+    reused) and `title` are required, dates are `YYYY-MM-DD`. `text` takes **bold**, *italic*, lists and line breaks (`\n` or
+    `<br/>`), nothing else of markdown (`Markdown.cs`). Give passing notices an `until` so the list doesn't grow.
+  - `GYRO4ALL_MANAGER_DATA=<folder>`: another data folder instead of `%LOCALAPPDATA%\Gyro4AllManager`, for testing.
+- `src/manager/*.cpp`: our earlier C++ manager (`mine` only, x64 build). Still built and unit-tested, no longer packed: the zip holds the C# one above. Never loaded by
   a game and no part of `winmm.dll`.
   - `manager_core.cpp`: no window, unit-tested (`tests/manager_tests.cpp`). Finds the games (Steam, Epic, GOG, exes the
     user added), picks each game's exe (shipped profile or `docs/GAMES.md` row, `*-Shipping.exe`, Unity player, named

@@ -27,8 +27,9 @@ Moved out of AGENTS.md. Build, test, deploy, benchmark and CI commands.
   then builds both GyroLib SDKs from source at the commit pinned in `tools/gyrolib-sdk.sh` (our fork until GyroLib ships
   its SDL fix): `tools/build-gyrolib-x64.sh`, and `tools/build-gyrolib-x86.sh` with the same patched SDL
   (`tools/gyrolib-x86/*.patch`: our Win32 fixes; GyroLib has no x86 SDK).
-- Manager zip: `bash tools/package-manager.sh` after `package-only-gyro4all.sh` (x64, and x86 when built): packs
-  `Gyro4AllManager.exe` with the release zips' files as `payload/x64` and `payload/x86` into
+- Manager: `bash tools/build-manager.sh` runs its unit tests and builds it (needs the .NET SDK 10 or later). Its zip:
+  `bash tools/package-manager.sh` after `package-only-gyro4all.sh` (x64, and x86 when built): packs
+  `Gyro4AllManager.exe` with the release zips' files as `payload/x64` and `payload/x86`, and their list `payload/files.txt` (checked at start), into
   `build/release/Gyro4All-v<version>-manager.zip`.
 - x86 (32-bit games): `ARCH=x86` before `build-gyro4all.sh`, `test-gyro4all.sh` or `package-only-gyro4all.sh`
   (`build/Gyro4All-x86`, zip `Gyro4All-v<version>-x86.zip`); `deploy-gyro4all.sh` picks x86 or x64 from the exe.

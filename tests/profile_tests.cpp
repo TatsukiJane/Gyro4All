@@ -14,8 +14,10 @@
 #include "hid_path.hpp"
 #include "fusion_camera.hpp"
 #include "gyro_when.hpp"
+#include "godot_match.hpp"
 #include "illusion_camera.hpp"
 #include "menu_chord.hpp"
+#include "menu_chord_filter.hpp"
 #include "sensor_pacer.hpp"
 #include "stick_camera.hpp"
 #include "stick_fallback.hpp"
@@ -32,6 +34,7 @@
 #include "zoom.hpp"
 #if defined(_M_X64)
 #include "insomniac_camera.hpp"
+#include "naughty_dog_camera.hpp"
 #include "nms_camera.hpp"
 #include "nms_ship.hpp"
 #include <cstring>
@@ -79,6 +82,43 @@ void test_menu_chord() {
     CHECK(!chord.update(true, true, true));
     CHECK(!chord.update(true, false, false));
     CHECK(chord.update(true, true, true));
+}
+
+void test_menu_chord_filter() {
+    using F = MenuChordFilter;
+    constexpr uint32_t S = F::kStart, B = F::kBack, both = S | B;
+    {  // both inside the window: neither reaches the game, until both are up
+        F f;
+        CHECK(f.update(B, true, 0).hide == both);
+        CHECK(f.update(B, true, 20).hide == both);
+        CHECK(f.update(both, true, 21).hide == both);
+        CHECK(f.update(S, true, 200).hide == both);  // one released: still the shortcut
+        const F::Result up = f.update(0, true, 210);
+        CHECK(up.hide == 0 && up.tap == 0);          // no tap after a combo
+        CHECK(f.update(0, true, 230).tap == 0);
+    }
+    {  // a lone short press: held back, then given as a tap
+        F f;
+        CHECK(f.update(S, true, 0).hide == both);
+        CHECK(f.update(0, true, 30).tap == S);
+        CHECK(f.update(0, true, 79).tap == S);
+        CHECK(f.update(0, true, 80).tap == 0);
+    }
+    {  // a lone long press: through after the window, and the partner then doesn't hide it
+        F f;
+        CHECK(f.update(B, true, 0).hide == both);
+        CHECK(f.update(B, true, 39).hide == both);
+        CHECK(f.update(B, true, 40).hide == 0);
+        CHECK(f.update(both, true, 60).hide == 0);
+        CHECK(f.update(0, true, 100).tap == 0);
+    }
+    {  // disabled: untouched, and state dropped
+        F f;
+        CHECK(f.update(S, true, 0).hide == both);
+        const F::Result off = f.update(both, false, 10);
+        CHECK(off.hide == 0 && off.tap == 0);
+        CHECK(f.update(0, true, 20).tap == 0);
+    }
 }
 
 #if defined(_M_X64)
@@ -170,6 +210,332 @@ void test_nms_camera() {
     CHECK(limit_pitch(3, -100) == -81);
     CHECK(!turn_look(current, Direction{0, 0, 0}, 0, 8));
     CHECK(!turn_look({{0, 0, 1}, 3}, up, 0, 8));
+}
+
+void test_naughty_dog() {
+    using namespace gyro4all::naughtyDog;
+    // Synthetic camera curves: the eye stays one metre behind the target and
+    // moves vertically from -1 to +1, so pitch is atan2(-height, 1).
+    PitchCurves curves{};
+    for (size_t i = 0; i < 7; ++i) {
+        curves.eye[i] = {1.0f, static_cast<float>(double(i) / 3.0 - 1.0)};
+        curves.target[i] = {0, 0};
+    }
+    CHECK(curve_top(curves, 0, 1) == 0.0);
+    const auto middle = curve_pitch(curves, 0.5);
+    CHECK(middle && std::abs(*middle) < 1e-5);
+    const auto raised = turn_pitch(curves, 0.5f, 0, 1, 25);
+    CHECK(raised && *raised < 0.5);
+    if (raised) {
+        const auto angle = curve_pitch(curves, *raised);
+        CHECK(angle && std::abs(*angle - 25) < 1e-4);
+    }
+    auto upper = turn_pitch(curves, 0.5f, 0.1f, 0.9f, 90);
+    CHECK(upper && std::abs(*upper - 0.1) < 1e-5);
+    auto lower = turn_pitch(curves, 0.5f, 0.1f, 0.9f, -90);
+    CHECK(lower && std::abs(*lower - 0.9) < 1e-5);
+    CHECK(!turn_pitch(curves, 0.95f, 0.1f, 0.9f, -1));
+    auto invalid_curve = curves;
+    invalid_curve.eye[6].y = -2;
+    CHECK(!curve_top(invalid_curve, 0, 1));
+    curves.eye[3].x = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!curve_top(curves, 0, 1));
+    // The camera held by an animation: yaw right and pitch up on screen, stopping at the game's limits.
+    {
+        const AnimatedTurn hanging{14.86f, 2.17f, 75, -75, 35, -70};
+        const auto turned = turn_animated(hanging, 10, 5);
+        CHECK(turned && std::abs((*turned)[0] - 19.86) < 1e-4 && std::abs((*turned)[1] + 7.83) < 1e-4);
+        const auto stopped = turn_animated(hanging, 100, 100);
+        CHECK(stopped && (*stopped)[0] == 75 && (*stopped)[1] == -70);
+        const auto other = turn_animated(hanging, -100, -100);
+        CHECK(other && (*other)[0] == -75 && (*other)[1] == 35);
+        CHECK(!turn_animated({0, 0, -75, 75, 35, -70}, 1, 1));  // limits the wrong way round: not this layout
+        CHECK(!turn_animated({std::numeric_limits<float>::quiet_NaN(), 0, 75, -75, 35, -70}, 1, 1));
+    }
+    // The diving camera's curve rises from 37.21 to 37.76 degrees before it falls.
+    {
+        const PitchCurves dive{{{{1.2f, -0.92f}, {1.076f, -1.004f}, {1.791f, -0.45f}, {1.79f, 0.55f}, {1.789f, 1.21f},
+                                 {1.22f, 1.568f}, {1.23f, 1.57f}}},
+                               {{{-0.42f, 0.31f}, {-0.42f, 0.31f}, {-0.18f, 0.41f}, {-0.18f, 0.41f}, {-0.18f, 0.41f},
+                                 {-0.254f, 0.607f}, {-0.27f, 0.56f}}}};
+        const auto top = curve_top(dive, 0, 1);
+        CHECK(top && *top > 0.03 && *top < 0.06);
+        const double highest = *curve_pitch(dive, top.value_or(0)), lowest = *curve_pitch(dive, 1);
+        bool turned = true;
+        for (int i = 0; i <= 100; ++i) {  // from anywhere, the rising part included
+            const float t = i / 100.0f;
+            const double from = *curve_pitch(dive, t);
+            for (const double delta : {-50.0, -3.0, -0.05, 0.05, 3.0, 50.0}) {
+                const auto next = turn_pitch(dive, t, 0, 1, delta);
+                turned = turned && next && *next >= 0 && *next <= 1 &&
+                         std::abs(*curve_pitch(dive, *next) - std::clamp(from + delta, lowest, highest)) < 1e-3;
+            }
+        }
+        CHECK(turned);
+    }
+
+    std::array<float, 4> yaw{-179, -178, -177, -176};
+    const auto turned_yaw = turn_yaw(yaw, 6);
+    CHECK(turned_yaw && (*turned_yaw)[0] == 175 && (*turned_yaw)[3] == 178);
+    yaw[0] = 900;
+    CHECK(!turn_yaw(yaw, 6));
+
+    // The aim's limits: the safety limit without the game's, else the game's, the override first.
+    const PitchRange aim_range = aim_pitch_range({});
+    CHECK(aim_range.low == -85 && aim_range.high == 85);
+    const PitchRange native_range = aim_pitch_range({-1, 90, 80, true, true});
+    CHECK(native_range.low == -80 && native_range.high == 85);
+    const PitchRange override_range = aim_pitch_range({30, 90, 80, true, true});
+    CHECK(override_range.low == -30 && override_range.high == 30);
+    const PitchRange invalid_range = aim_pitch_range({-1, std::numeric_limits<float>::quiet_NaN(), -5, true, true});
+    CHECK(invalid_range.low == -85 && invalid_range.high == 85);
+
+    AimDirections directions{{0, 0, 1, -3}, {0, 0, 1, 7}};
+    const auto turned = turn_aim(directions, 0, 6, 6, aim_range);
+    CHECK(turned && (*turned).first.w == -3 && (*turned).second.w == 7);
+    if (turned) {
+        const auto angles = aim_angles(*turned, 0);
+        CHECK(angles && std::abs(angles->yaw - 6) < 1e-4 && std::abs(angles->pitch - 6) < 1e-4);
+    }
+    const auto yaw_only = turn_aim(directions, 0, 0, 6, aim_range);
+    if (yaw_only) {
+        const auto angles = aim_angles(*yaw_only, 0);
+        CHECK(angles && std::abs(angles->yaw - 6) < 1e-4 && std::abs(angles->pitch) < 1e-4);
+    }
+    CHECK(yaw_only.has_value());
+    auto up = turn_aim(directions, 0, 90, 0, aim_range);
+    if (up) {
+        const auto angles = aim_angles(*up, 0);
+        CHECK(angles && std::abs(angles->pitch - 85) < 1e-3);
+    }
+    CHECK(up.has_value());
+    const auto down = turn_aim(directions, 0, -90, 0, native_range);
+    CHECK(down.has_value());
+    if (down) {
+        const auto angles = aim_angles(*down, 0);
+        CHECK(angles && std::abs(angles->pitch + 80) < 1e-3);
+    }
+    directions.second = {1, 0, 0, 4};
+    const auto blended = aim_angles(directions, 0.5);
+    CHECK(blended && std::abs(blended->yaw + 45) < 1e-5);
+    const auto turned_blend = turn_aim(directions, 0.5, -12, 10, aim_range);
+    if (turned_blend) {
+        const auto angles = aim_angles(*turned_blend, 0.5);
+        CHECK(angles && std::abs(angles->yaw + 35) < 1e-4 && std::abs(angles->pitch + 12) < 1e-4);
+        CHECK((*turned_blend).second.w == 4);
+        const auto first = unit_direction(turned_blend->first), second = unit_direction(turned_blend->second);
+        CHECK(first && second && std::abs(dot(*first, *second)) < 1e-6);
+    }
+    CHECK(turned_blend.has_value());
+    CHECK(!aim_angles(directions, -0.5));
+    directions.second = {0, 0, 0, 4};
+    CHECK(!turn_aim(directions, 0, 1, 1, aim_range));
+
+    // The verified TLOU projection is horizontal FOV in degrees, with its own aspect ratio.
+    const auto free_projection = projection_fov(75, -1.303225, 2.316845);
+    const auto aim_projection = projection_fov(60, -1.732051, 3.079202);
+    CHECK(free_projection && std::abs(free_projection->vertical - 46.692124) < 1e-4);
+    CHECK(aim_projection && std::abs(aim_projection->vertical - 35.983395) < 1e-4);
+    if (free_projection && aim_projection) {
+        CHECK(std::abs(free_projection->aspect - 16.0 / 9) < 1e-5);
+        CHECK(std::abs(zoom_scale(aim_projection->vertical, free_projection->vertical) - 0.752418) < 1e-5);
+        const auto ultrawide = projection_fov(75, -1.303225, 1.303225 * 21 / 9);
+        CHECK(ultrawide && std::abs(ultrawide->vertical - fov::vertical_from_horizontal(75, 21.0 / 9)) < 1e-4);
+        CHECK(!projection_fov(60, -1.303225, 2.316845)); // mixed frames during a blend
+        CHECK(!projection_fov(75, 0, 2.316845));
+        CHECK(!projection_fov(0, -1.303225, 2.316845));
+        CHECK(!projection_fov(75, -1.303225, std::numeric_limits<double>::quiet_NaN()));
+
+        ZoomReference reference;
+        const Camera free_view{0x50000, 13, Mode::free, 0x20000, 1};
+        const Camera aim_view{0x60000, 14, Mode::aim, 0x20000, 1};
+        CHECK(reference.observe(aim_view, *aim_projection, 75, 1, 0) == 0);
+        CHECK(reference.observe(free_view, *aim_projection, 75, 1, 0) == 0); // transition not settled
+        CHECK(reference.observe(free_view, *free_projection, 75, 1, 0) == 75);
+        CHECK(reference.observe(aim_view, *aim_projection, 60, 1, 0) == 75);
+        CHECK(reference.observe(free_view, *aim_projection, 75, 1, 0) == 75);
+        CHECK(reference.observe(aim_view, *aim_projection, 60, 1, 90) == 90);
+        CHECK(reference.observe(aim_view, *aim_projection, 60, 1, 0) == 75);
+        // A strafe camera zoomed in by itself keeps the reference; a slightly narrower or a wider one becomes it.
+        const auto strafe = [](double fov) {
+            const double x = 1 / std::tan(fov * kRad / 2);
+            return *projection_fov(fov, x, x * 16 / 9);
+        };
+        ZoomReference strafes;
+        CHECK(strafes.observe(free_view, strafe(53), 53, 1, 0) == 53);  // started zoomed in: until a wider one shows
+        CHECK(strafes.observe(free_view, strafe(75), 75, 1, 0) == 75);
+        CHECK(strafes.observe(free_view, strafe(53), 53, 1, 0) == 75);
+        CHECK(strafes.observe(free_view, strafe(72), 72, 1, 0) == 72);
+        CHECK(strafes.observe(free_view, strafe(88), 88, 1, 0) == 88);
+        CHECK(strafes.observe(free_view, strafe(74.5), 74.5, 1, 0) == 74.5);  // back from the widest one
+        auto new_manager = aim_view;
+        ++new_manager.manager_generation;
+        CHECK(reference.observe(new_manager, *aim_projection, 60, 1, 0) == 0);
+        new_manager.mode = Mode::free;
+        CHECK(reference.observe(new_manager, *aim_projection, 60, 1, 0) == 60);
+        // The game can multiply the configured 75 degrees by its global FOV scale (1.05 in a live save).
+        const auto scaled_free = projection_fov(78.75, -1.2185036, 2.1662285);
+        CHECK(scaled_free);
+        if (scaled_free) {
+            ZoomReference scaled_reference;
+            CHECK(std::abs(scaled_reference.observe(free_view, *scaled_free, 75, 1.05, 0) - 78.75) < 1e-8);
+            CHECK(std::abs(scaled_reference.observe(aim_view, *aim_projection, 60, 1.05, 0) - 78.75) < 1e-8);
+            CHECK(scaled_reference.observe(aim_view, *aim_projection, 60, 1, 0) == 75);
+            CHECK(scaled_reference.observe(aim_view, *aim_projection, 60, 1.05, 90) == 90);
+            CHECK(scaled_reference.observe(aim_view, *aim_projection, 60, 0, 0) == 0);
+        }
+    }
+
+    // A blend between two cameras: both get the same turn, whichever the game updates first.
+    {
+        const Camera aiming{0x60000, 14, Mode::aim, 0x20000, 1}, free_again{0x50000, 13, Mode::free, 0x20000, 1};
+        TurnLedger ledger;
+        ledger.add(1, 2);
+        CHECK(ledger.take(aiming, 1000, 100, true).yaw == 0);  // new: what was turned before isn't its own
+        ledger.add(3, 4);
+        const Turn first = ledger.take(aiming, 1010, 100, true);
+        CHECK(first.pitch == 3 && first.yaw == 4);
+        CHECK(ledger.take(aiming, 1011, 100, true).yaw == 0);  // once
+        CHECK(ledger.take(free_again, 1012, 100, true).yaw == 0);
+        ledger.add(0, 5);
+        CHECK(ledger.take(free_again, 1020, 100, true).yaw == 5);
+        CHECK(ledger.take(aiming, 1020, 100, true).yaw == 5);
+        ledger.add(0, 6);
+        CHECK(ledger.take(aiming, 1030, 100, false).yaw == 0);  // paused: dropped, not kept for later
+        CHECK(ledger.take(aiming, 1031, 100, true).yaw == 0);
+        CHECK(ledger.take(free_again, 1200, 100, true).yaw == 0);  // not updated for too long
+        auto reused = aiming;
+        ++reused.generation;
+        ledger.add(0, 7);
+        CHECK(ledger.take(reused, 1201, 200, true).yaw == 0);  // another camera in the same memory
+        for (uint32_t i = 0; i < 20; ++i) ledger.take({0x70000 + i * 8, 1, Mode::free, 0x20000, 1}, 1300 + i, 100, true);
+        ledger.add(0, 8);
+        CHECK(ledger.take({0x70000 + 19 * 8, 1, Mode::free, 0x20000, 1}, 1330, 100, true).yaw == 8);
+    }
+
+    // Part I: the topmost active entry must win even if it is an unsupported camera.
+    const Layout& L = kPart1;
+    constexpr uintptr_t image = 0x140000000, manager = 0x20000, holder = 0x30000,
+                        entries = 0x40000, cam1 = 0x50000, cam2 = 0x60000,
+                        handle1 = 0x70000, handle2 = 0x80000, typeinfo = 0x90000;
+    std::unordered_map<uintptr_t, uint64_t> memory{
+        {image + L.manager_slot, holder}, {image + L.manager_slot + 8, 1},
+        {holder + 8, manager}, {manager + 0x98, 1}, {manager, image + L.manager_vtable},
+        {manager + 0x188, 0}, {manager + 0x190, entries}, {image + L.control_type_index, 13},
+        {entries + 0x32, 1}, {entries + 0x34, 0xFFFF},
+        {entries + 0x38, handle1}, {entries + 0x38 + 8, 13},
+        {entries + 0x38 + 0x32, 0xFFFF}, {entries + 0x38 + 0x34, 2},
+        {entries + 0x70, handle2}, {entries + 0x70 + 8, 14},
+        {entries + 0x70 + 0x32, 0xFFFF}, {entries + 0x70 + 0x34, 0xFFFF},
+        {handle1 + 8, cam1}, {handle2 + 8, cam2}, {cam1 + 0x98, 13}, {cam2 + 0x98, 14},
+        {cam1, image + L.strafe_vtable}, {cam2, image + L.zoom_vtable},
+        {cam1 + 0x50, typeinfo}, {cam2 + 0x50, typeinfo}, {typeinfo + 0x28, 1ull << 13},
+        {cam1 + 0x2B8, 1}, {cam2 + 0x2B8, 2},
+    };
+    const auto read = [&memory](uintptr_t address, auto& out) {
+        const auto it = memory.find(address);
+        if (it == memory.end()) return false;
+        std::memcpy(&out, &it->second, sizeof out);
+        return true;
+    };
+    CHECK(active_camera(image, L, read) == (Camera{cam2, 14, Mode::aim, manager, 1}));
+    {
+        const Camera hint{cam2, 14, Mode::aim, manager, 1};
+        CHECK(!game_holds_view(hint, L, read));  // unreadable
+        memory[cam2 + L.zoom_kind] = kHintKind;
+        memory[cam2 + L.stick_ignored] = 1;
+        CHECK(game_holds_view(hint, L, read));
+        memory[cam2 + L.stick_ignored] = 0;  // control given back, the camera still there
+        CHECK(!game_holds_view(hint, L, read));
+        memory[cam2 + L.stick_ignored] = 1;
+        memory[cam2 + L.zoom_kind] = 0;  // a normal aim
+        CHECK(!game_holds_view(hint, L, read));
+        memory[cam2 + L.zoom_kind] = kHintKind;
+        CHECK(!game_holds_view({cam2, 14, Mode::free, manager, 1}, L, read));
+    }
+    memory[cam2] = image + L.animated_vtable;
+    CHECK(active_camera(image, L, read) == (Camera{cam2, 14, Mode::animated, manager, 1}));
+    for (const uintptr_t swim : L.swim_vtables) {
+        memory[cam2] = image + swim;
+        CHECK(active_camera(image, L, read) == (Camera{cam2, 14, Mode::free, manager, 1}));
+    }
+    memory[cam2] = image + 0x1234;
+    CHECK(!active_camera(image, L, read).object);
+    memory[cam2] = image + L.zoom_vtable;
+    memory[cam2 + 0x2B8] = 4;
+    memory[cam1 + 0x2B8] = 2;
+    CHECK(active_camera(image, L, read) == (Camera{cam1, 13, Mode::free, manager, 1}));
+    memory[cam1 + 0x98] = 99;
+    CHECK(!active_camera(image, L, read).object);
+    memory[cam1 + 0x98] = 13;
+    memory[typeinfo + 0x28] = 0;
+    CHECK(!active_camera(image, L, read).object);
+    memory[typeinfo + 0x28] = 1ull << 13;
+    memory[manager + 0x188] = 0xFFFF;
+    CHECK(!active_camera(image, L, read).object);
+    memory[manager + 0x188] = 0;
+    memory[manager + 0x98] = 99;
+    CHECK(!active_camera(image, L, read).object);
+    CHECK(!active_camera(image, kPart2, read).object);  // the other game's layout finds nothing there
+
+    // Part II: the manager's circular list of camera handles; the first camera neither starting (1) nor ending (4) decides.
+    {
+        const Layout& P = kPart2;
+        constexpr uintptr_t head = 0xA0000, node1 = 0xA1000, node2 = 0xA2000, node3 = 0xA3000, cam3 = 0xB0000, handle3 = 0xB1000;
+        std::unordered_map<uintptr_t, uint64_t> list{
+            {image + P.manager_slot, holder}, {image + P.manager_slot + 8, 1},
+            {holder + 8, manager}, {manager + 0x94, 1}, {manager, image + P.manager_vtable},
+            {manager + 0x108, head}, {head + 8, node1}, {node1 + 8, node2}, {node2 + 8, node3}, {node3 + 8, head},
+            {node1 + 0x10, handle1}, {node1 + 0x18, 13}, {node2 + 0x10, handle2}, {node2 + 0x18, 14},
+            {node3 + 0x10, handle3}, {node3 + 0x18, 15},
+            {handle1 + 8, cam1}, {handle2 + 8, cam2}, {handle3 + 8, cam3},
+            {cam1 + 0x94, 13}, {cam2 + 0x94, 14}, {cam3 + 0x94, 15},
+            {cam1, image + P.zoom_vtable}, {cam2, image + P.strafe_vtable}, {cam3, image + P.animated_vtable},
+            {cam1 + 0x2E8, 1}, {cam2 + 0x2E8, 2}, {cam3 + 0x2E8, 2},
+        };
+        const auto read2 = [&list](uintptr_t address, auto& out) {
+            const auto it = list.find(address);
+            if (it == list.end()) return false;
+            std::memcpy(&out, &it->second, sizeof out);
+            return true;
+        };
+        CHECK(active_camera(image, P, read2) == (Camera{cam2, 14, Mode::free, manager, 1}));  // cam1 is still starting
+        list[cam2 + 0x2E8] = 4;
+        CHECK(active_camera(image, P, read2) == (Camera{cam3, 15, Mode::animated, manager, 1}));
+        for (const uintptr_t swim : P.swim_vtables) {
+            list[cam3] = image + swim;
+            CHECK(active_camera(image, P, read2) == (Camera{cam3, 15, Mode::free, manager, 1}));
+        }
+        list[cam3] = image + P.auto_vtable;
+        CHECK(active_camera(image, P, read2) == (Camera{cam3, 15, Mode::strafe_auto, manager, 1}));
+        CHECK(camera_mode(image, kPart1, image) == Mode::none);  // no auto camera known in Part I's layout
+        list[cam1 + 0x2E8] = 2;
+        CHECK(active_camera(image, P, read2) == (Camera{cam1, 13, Mode::aim, manager, 1}));
+        list[cam1] = image + 0x1234;  // an unknown camera on top: no gyro, not the one below
+        CHECK(!active_camera(image, P, read2).object);
+        list[cam1] = image + P.zoom_vtable;
+        list[cam1 + 0x2E8] = 3;  // the first decides even when it isn't active
+        CHECK(!active_camera(image, P, read2).object);
+        list[cam1 + 0x2E8] = 1;
+        list[cam3 + 0x94] = 99;  // a stale handle is skipped
+        CHECK(!active_camera(image, P, read2).object);
+        list[cam3 + 0x94] = 15;
+        list[cam3 + 0x2E8] = 4;
+        list[node3 + 8] = node3;  // a list that never comes back to its head
+        CHECK(!active_camera(image, P, read2).object);
+        list[node3 + 8] = head;
+        list[cam3 + 0x2E8] = 2;
+        CHECK(active_camera(image, P, read2).object == cam3);
+        list[manager] = image + kPart1.manager_vtable;
+        CHECK(!active_camera(image, P, read2).object);
+        list[manager] = image + P.manager_vtable;
+        CHECK(!active_camera(image, kPart1, read2).object);
+        const Camera hint{cam1, 13, Mode::aim, manager, 1};
+        list[cam1 + P.zoom_kind] = kHintKind;
+        list[cam1 + P.stick_ignored] = 1;
+        CHECK(game_holds_view(hint, P, read2));
+        CHECK(!game_holds_view(hint, kPart1, read2));
+    }
 }
 
 void test_insomniac_camera(const insomniac::CameraLayout& layout, const insomniac::CameraLayout& fixture,
@@ -946,6 +1312,7 @@ void test_pitch_rotation_keys() {
                "[View.Default]\r\nLabel=Exploration\r\nPitchObject=Pawn.Camera\r\nPitchProperty=RelativeRotation\r\n"
                "[Gyro4All]\r\nViews=Raw,Bad\r\n"
                "[View.Raw]\r\nId=2\r\nViewTargetClass=Car\r\nProperty=Look\r\nRotatorSize=12\r\nPitchOffsets=0x40,0x60\r\n"
+               "PitchFunction=K2_AddLocalRotation\r\n"
                "[View.Bad]\r\nId=3\r\nViewTargetClass=Boat\r\nProperty=Look\r\nPitchObject=Pawn.Camera\r\n");
     const std::vector<View> views = load_views(path);
     CHECK(views.size() == 3);
@@ -956,6 +1323,7 @@ void test_pitch_rotation_keys() {
     const View* raw = by_id(views, 2);
     CHECK(raw && raw->has_pitch_rotation() && raw->pitch_object.empty() && raw->pitch_offsets.size() == 2 &&
           raw->pitch_offsets[1] == 0x60 && raw->pitch_rotator_size == 12);  // PitchRotatorSize defaults to RotatorSize
+    CHECK(def.pitch_function.empty() && raw && raw->pitch_function.empty());  // PitchFunction needs PitchProperty
     const View* bad = by_id(views, 3);
     CHECK(bad && !bad->has_pitch_rotation());  // PitchObject alone: ignored
 }
@@ -973,7 +1341,15 @@ void test_set_pitch_rotation() {
     CHECK(read_file(path).find("; keep me") == 0);
     std::vector<View> views = load_views(path);
     CHECK(views.size() == 1 && views[0].pitch_property == "RelativeRotation" && views[0].pitch_object.size() == 2);
-    // Raw pitch replaces the property, and PitchView goes.
+    CHECK(views[0].pitch_function.empty());
+    // A component turned through the engine (Roboquest's spring arm).
+    pitch.pitch_function = "K2_AddLocalRotation";
+    CHECK(set_pitch_rotation(path, "Default", pitch));
+    views = load_views(path);
+    CHECK(views[0].pitch_function == "K2_AddLocalRotation" && views[0].function.empty());
+    CHECK(pitch_keys_text(pitch, "\n") ==
+          "PitchObject=Pawn.Camera\nPitchProperty=RelativeRotation\nPitchFunction=K2_AddLocalRotation\n");
+    // Raw pitch replaces the property and its function, and PitchView goes.
     WritePrivateProfileStringW(L"View.Default", L"PitchView", L"4", path.c_str());
     LearnedView raw;
     raw.pitch_object = "Pawn";
@@ -983,6 +1359,7 @@ void test_set_pitch_rotation() {
     views = load_views(path);
     CHECK(views[0].pitch_property.empty() && views[0].pitch_offsets.size() == 1 && views[0].pitch_offsets[0] == 0x500);
     CHECK(views[0].pitch_rotator_size == 12 && views[0].pitch_view == 0);
+    CHECK(ini_value(path, L"View.Default", L"PitchFunction").empty());
     CHECK(!set_pitch_rotation(path, "Default", LearnedView{}));  // nothing to write
 }
 
@@ -1162,6 +1539,40 @@ void test_split() {
     CHECK(split("", ',').empty());
     const std::vector<std::string> tabs = split("Clamp \t", ',');
     CHECK(tabs.size() == 1 && tabs[0] == "Clamp");
+}
+
+void test_godot_match() {
+    using namespace gyro4all::godot;
+    constexpr double rad = 3.14159265358979323846 / 180;
+    const Angles right = godot::view_angles(1, 0, 0), up = godot::view_angles(0, 1, 0);
+    CHECK(std::abs(right.yaw - 90) < 1e-9 && std::abs(right.pitch) < 1e-9 && std::abs(up.pitch - 90) < 1e-9);
+    // A node's rotation.y: radians, left positive; it may wrap.
+    CHECK(follow_scale(Yaw, 20, -20 * rad) == -rad);
+    CHECK(follow_scale(Yaw, 20, (360 - 20) * rad) == -rad);
+    CHECK(follow_scale(Pitch, 20, (360 + 20) * rad) == 0);
+    CHECK(follow_scale(Yaw, -15, -15) == 1);
+    CHECK(follow_scale(Yaw, 20, 0) == 0);
+    CHECK(follow_scale(Yaw, 360, 0) == 0);  // a full turn says nothing
+    CHECK(follow_scale(Yaw, 3, 3) == 0);    // too small
+    Follower f;
+    f.add(Yaw, 20, -20 * rad);
+    CHECK(!f.follows());
+    f.add(Yaw, 0.1, 0);
+    f.add(Yaw, -30, 30 * rad);
+    CHECK(f.follows() && f.scale == -rad);
+    f.add(Yaw, 0, 1);  // moved while the camera didn't
+    CHECK(!f.follows());
+    LookCheck menu, wrong;
+    for (int i = 0; i < 100; ++i) CHECK(!menu.add(0, 5));  // only the value moves: no evidence
+    for (int i = 0; i < 100; ++i) CHECK(!menu.add(5, 5));
+    bool rejected = false;
+    for (int i = 0; i < 8; ++i) rejected = wrong.add(5, 0);
+    CHECK(rejected);
+    const std::string text = "../..|rotation|y|-0.0174532925;.|state:yaw|-|1";
+    const std::vector<Target> targets = parse_targets(text);
+    CHECK(targets.size() == 2 && targets[0].component == 1 && targets[1].member == "state:yaw" && targets[1].component == -1);
+    CHECK(targets_text(targets) == text);
+    CHECK(parse_targets("..|rotation|z|1").empty() && parse_targets("..|rotation|y|0").empty() && parse_targets("").empty());
 }
 
 }  // namespace
@@ -2690,7 +3101,9 @@ void run_manager_tests(int& checks, int& failed);              // manager_tests.
 void run_hooks_tests(int& checks, int& failed);  // hooks_tests.cpp
 
 int main() {
+    test_godot_match();
     test_menu_chord();
+    test_menu_chord_filter();
     test_slot_set_aside();
     test_illusion_camera();
     test_gyro_when();
@@ -2702,6 +3115,7 @@ int main() {
     CHECK(!decima::is_hzd_remastered_executable(L"HorizonZeroDawnRemasteredLauncher.exe"));
 #if defined(_M_X64)
     test_insomniac();
+    test_naughty_dog();
     test_nms_camera();
 #endif
     test_unity_pitch_state();
