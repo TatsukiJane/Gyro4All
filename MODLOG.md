@@ -1113,7 +1113,7 @@ cameras, cutscenes, DLC, other stores.
     is found the same way, on the root component's `K2_AddLocalRotation` (a getter has no out parameter but its return).
 - 2026-12-24 **High On Life: works with no profile; its aim zoom needed `LockedFOV` (all Unreal games).** In game (Steam,
   DX12, a cave save, Kenny in hand), with a test-only virtual SDL pad sending motion through GyroLib (not committed);
-  **no real controller and no Steam Input yet**.
+  and on 2026-12-25 with a real controller (last point).
   - The gyro turns `ControlRotation` both ways on both axes at the asked rate (25.0 deg/s for 10 deg/s at 2.5x), no drift
     at rest, also while strafing and after shooting. Off in the pause menu (mouse: cursor; pad: the world's pauser), on
     again after. The `F10` panel works.
@@ -1126,7 +1126,10 @@ cameras, cutscenes, DLC, other stores.
     tried). The same now holds in any Unreal game whose FOV setting goes through `SetFOV`.
   - The game registers Raw Input for game controllers, so `XInput=1` doesn't show it a pad it can't read; with `XInput=2` the
     virtual pad worked (sticks, LT, RT, Start). Whether it reads a DualSense itself isn't known.
-  - Not tested: other weapons, scripted scenes, the knife's tether, the chainsaw pawn, aim assist against the gyro.
+  - 2026-12-25, a 13-minute session with a Steam Controller (2026), USB, Steam Input on: the gyro works correctly as judged
+    by the player; the log shows x0.839 while aiming (50.5 of 58.7 degrees), off when paused, on again after.
+  - Not checked one by one: other weapons, scripted scenes, the knife's tether, the chainsaw pawn, aim assist against the
+    gyro. Not tested: Steam Input off, other controllers.
 - 2026-12-12 **High On Life (Steam app 1583230): static triage, game closed; not run with Gyro4All yet.**
   `Oregon\Binaries\Win64\Oregon-Win64-Shipping.exe`, x64, Unreal Engine 4 (WindowsNoEditor pak, PhysX3; the PDB has
   the string `4.29.3`, likely a studio build number). No packer: `.text` entropy 6.68, no Denuvo, no EasyAntiCheat
