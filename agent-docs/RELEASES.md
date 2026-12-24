@@ -9,7 +9,7 @@ Every time you build a new version of Gyro4All, also produce its release zip:
    Never hard-code the version anywhere else.
 2. Run `bash tools/package-gyro4all.sh`. It builds, checks that `winmm.dll` carries that exact version,
    and writes `build/release/Gyro4All-v<version>.zip` and `build/release/SHA256SUMS.txt` (its SHA256). Extract the zip into a game's
-   `<Project>\Binaries\Win64` folder: `winmm.dll` plus `Gyro4All\` (`gyrolib.dll`, all `profiles/`,
+   `<Project>\Binaries\Win64` folder: `winmm.dll` plus `Gyro4All\` (`gyrolib.dll`, `gyro4all.dll`, all `profiles/`,
    `licenses/`, and `readme/` with `README.md` and `docs/` (`TROUBLESHOOTING.md`, `ADVANCED.md`, `CREDITS.md`, `GAMES.md`), as in the repository). It ships no `gyrolib.ini` or `Gyro4All.ini` (both created on first run), so users keep
    their settings when they update.
 3. Record the new version and what changed in `MODLOG.md`.

@@ -5,7 +5,7 @@ Moved out of AGENTS.md. Build, test, deploy, benchmark and CI commands.
 - `um` (universal-modder CLI) is on PATH: `um scan "<game>"`, `um backup ...`, `um win ...` (launch,
   screenshot, drive the game), `um publish check`.
 - Visual Studio 2026 Community (v18, MSVC 14.51, cl 19.51). VS's bundled `cmake` and `ninja` are on the
-  user PATH (added 2026-10-08; needs an app/terminal restart to show up). `cl`/`link` are not, because
+  user PATH. `cl`/`link` are not, because
   they also need `INCLUDE`/`LIB`: run them through `tools\vsdev.cmd`, which loads `vcvars64.bat` and then
   runs its arguments, e.g. `cmd //c 'tools\vsdev.cmd cl /nologo /EHsc foo.cpp'` from Git Bash.
   CMake with the default Visual Studio generator finds MSVC by itself; `-G Ninja` needs `vsdev.cmd`.
@@ -36,6 +36,6 @@ Moved out of AGENTS.md. Build, test, deploy, benchmark and CI commands.
 - To update GyroLib: bump `GYROLIB_VERSION` and `GYROLIB_COMMIT` (and `GYROLIB_REPO` if it moves) in
   `tools/gyrolib-sdk.sh`, run `tools/fetch-deps.sh`, rebuild, and redeploy (users keep their `gyrolib.ini`).
 - CI (`.github/workflows/`): `build.yml` (reusable: fetch-deps, build, unit tests, package on `windows-2025`),
-  `release.yml` (manual) and `nightly.yml` (03:00 UTC, rolling `nightly` prerelease, skipped when the default branch
+  `release.yml` (manual) and `nightly.yml` (once a day, rolling `nightly` prerelease, skipped when the default branch
   hasn't changed). The runners build with their own Visual Studio, not the one on the dev PC.
 

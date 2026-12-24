@@ -3,6 +3,53 @@
 Goal: Controller gyro turns the real game camera in any single-player game (or multiplayer without anti cheat), without mouse emulation 
 or gyro to stick.
 
+## 2026-12-23: RDR cover camera: hooked like the others
+
+- **The game's cameras are scripted** (CMX, `game\camera.rpf`). One object each in the static arena, `{vtable, name}`, all
+  updated through slot `+0x70`. Vtable / update: `Cover_Camera` `exe+0x1cac410` / `0x41c3e0`; `Roam_Camera` `0x1cac4f8` and
+  `Roam_Camera_Clamped` `0x1cac5b0`, both `0x41de90` (the two already hooked); `Roam_Derivative_Camera` `0x1cac680` /
+  `0x421400`; `Focus_Camera` `0x1cabb80` / `0x416600`; `Duel_Camera` `0x1cac730` / `0x422be0`; `Gatling_Camera` `0x1cac890` /
+  `0x4245e0`; `CutToSplineLockedCamera` `0x1cac9f0` / `0x425110`; `InterpolateSplineCamera` `0x1cac948` / `0x425af0`;
+  `MeleeCamera` `0x1cacad8` / `0x426f20`; `Targeting_Camera_New` `0x1cacba0` / `0x428740`; `TransitionToMoverArc` `0x1cacda0` /
+  `0x42c2e0`; `SetAllSimple` `0x1cab970` / `0x406010`. To find one: an arena object whose second qword points to its name.
+- **Script state**: camera `+0xb8` (set while it runs) -> `{previous, current, game}`; each -> `*` -> set, `+8` -> table of
+  pointers to variables. Previous and current: 4 = pitch (up positive), 13 = yaw (left positive), radians. Slot `+0x90`
+  (`exe+0x405d80`) publishes a camera's result into the current one.
+- **Cover** starts from the previous state: parameter 1 (list at `*(*(cam+0xa0))`, 16 bytes each: pointer, type 1 = value,
+  2 = node) is a direct pointer to its yaw variable, and its pitch node reads the previous pitch. Results at `+0x150` (yaw) and
+  `+0x164` (pitch), as in the riding camera.
+- **Recentring in cover**: the script turns the view to the cover's direction until it gets there or the stick is touched. The
+  yes/no value is a delay node (vtable `exe+0x1d07890`, value `*(+0x48)`, next `*(+0x40)`) that both pitch and yaw select on; it
+  rises when the cover begins and with game variable 167 (a timer over 0.5 s, by the code the time since the player stopped).
+- Module: slot `+0x70` of `Cover_Camera` replaced; the gyro's turn is added to the previous yaw and pitch right before the
+  original, and the recentring value is cleared, as the stick does. The Gatling gun's pitch goes to the current state's
+  variable 4, found through the same tables.
+- **Dead end, removed**: finding the yaw and pitch variables by the shape of the memory around them (a pointer at `+8` to an
+  object with a vtable in `exe+0x1d08000..0x1d09000`). That pointer is only what the heap block held before (the script
+  language's function table: `VectorToBearing`, `ClampRange`...). Several sets matched, so the live one had to be guessed by
+  watching the view, which failed on fast turns and after the window lost focus and sent the gyro to the stick meanwhile.
+- **The game's exception handler reports guarded reads too**: a first-chance access violation inside our `__try` was reported as a
+  crash and the gyro didn't start. Pointers are only followed inside the arena (`exe+0xe000000..0x10000000`, all mapped).
+- Builds, unit tests pass. The structures were read in a running game in cover, and the new hook turns the view there.
+
+## 2026-12-23: Gyro4All Manager: games of the new Epic launcher
+
+- The Epic Games Launcher rewritten in 2026 (seen: 0.139.0, per user in `%LOCALAPPDATA%\Epic Games\Launcher`) writes no
+  `Manifests\*.item` or `LauncherInstalled.dat` entry for what it installs, so those games weren't listed. It writes
+  `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\EpicGames-<AppName>` (`DisplayName`, `InstallLocation`,
+  `EpicAppId` = `namespace:item:AppName`), now read by `Core/Stores.cs`. Games installed with the former launcher have no such
+  key but keep their `.item`: both are read. The launcher's own list is
+  `%LOCALAPPDATA%\com.epicgames.eglv2\installations.jsonl` (append-only, without the games' names): not used.
+
+## 2026-12-23: Manager: translated notices, and the pad's buttons to click in the settings form
+
+- The notices (`online-notices.json`) were English in every language. An entry takes `translations`, by language code; what is
+  missing shows in English, and managers up to v1.17.0 ignore the field. The welcome notice has Russian. A unit test checks that
+  the buttons a translation names in bold are called so in the window.
+- A setting that takes several buttons was only a text box, and names typed in the user's language ("треугольник") were refused on
+  saving. Every button of the pad is now below the box: a click adds it or takes it out, and names typed by hand light theirs.
+- Unit tests pass; both windows checked on Windows in Russian. Not tested under Wine/Proton.
+
 ## 2026-12-22: Mafia II: Definitive Edition: F10 opened a panel that didn't show (since v1.16.0)
 
 - Symptom (Steam, with ReShade as `dxgi.dll`): the gyro works, F10 is received and the log says `panel open`, nothing on
@@ -14,6 +61,42 @@ or gyro to stick.
   level decides. The same program: D3D10 devices report 10_0 / 10_1, the D3D11 one 11_0 before and after the call.
 - Verified in Mafia II (Steam, ReShade, Steam Controller 28DE:1302 through Steam Input): the user sees the panel again and the
   gyro works; the log says `is D3D11`, `D3D11 renderer ready ... (feature level B000)`. Call of Juarez (DX10) not run again.
+
+## 2026-12-24: Cyberpunk 2077: turret mounted on a vehicle: gyro on
+
+- The gyro was off there: the active camera (FOV 60) read as a cinematic. It is the `gameCameraComponent` of the turret, a
+  `SecurityTurret` (script class, a `SensorDevice`), which the scan of the camera system and the player doesn't list.
+- Path (2.51, read in the running game): `PlayerPuppet` `+0x4F8` -> the device's `gameDeviceCameraControlComponent`: `+0x50` the
+  device, `+0xA8` the player, `+0xC0` its `animAnimFeature_DeviceCameraControlled`, `+0xE0` the camera (world orientation `+0xF0`),
+  `+0x110`/`+0x114` yaw limits (0/0, none), `+0x118`/`+0x11C` pitch limits (335/70: -25 to 70), `+0x120` the base's last orientation.
+- The view's source: the feature's `+0x40` yaw (grows to the left), `+0x44` pitch (up) and `+0x48` roll, in degrees relative to the
+  device's base. The control's update (`exe+0x2391800`) reads them, adds the stick, limits them and stores them back.
+  Write test: 5 degrees on each turned the camera by as much and stayed.
+- `red_engine.cpp`: camera kind "controlled device"; the gyro is added to those two angles, the pitch kept within the limits. A turret uses
+  the weapon drawn view; another device's camera (surveillance cameras, the same component) the on-foot one.
+- In game (GOG, DualSense), the turret on a car: recognised, turns applied on both axes, back to the on-foot view on leaving it.
+- The helicopter's turret in Johnny's memory (Love Like Fire), from the game's files only: the quest phase that runs it
+  (`basegame_4_gamedata.archive`, path hash `a7ee0a1ce5de2968`; scene `q101_06c_memories_p2`) sends `QuestForceTakeControlOverCamera`
+  to a `SecurityTurretControllerPS` in the slot `turret`. The Panam mission's scenes (q104) with a car turret send the same action
+  to the same class. In game (GOG, DualSense) it is the same path: recognised as `controlled device (SecurityTurret)` with the player
+  still a `PlayerPuppet`, gyro on for the whole turret part.
+- **Not tested in game**: surveillance cameras.
+
+## 2026-12-24: Cyberpunk 2077: the Basilisk: its hull follows the camera; gyro on
+
+- Recorded read-only (`games/Cyberpunk2077/recentre_sampler.py`, 47 s), first person, gyro off. Turning with the left stick, the
+  camera leads and the hull trails it by 15 degrees. On release the camera's heading holds still (within half a degree) while the hull
+  catches up, overshoots by 4.7 degrees and settles in about 10 s. The look yaw (camera minus hull) only makes up for the hull, through
+  the camera input (FPP `+0x360`, `+0x44`), so the idle time `+0x404` stays 0. The same with `gyro4all.asi` taken out: it is the
+  game's, not Gyro4All's; no other camera or vehicle mod was found loading.
+- The seat reads as driving without a weapon (`+0x400` 1, `+0x454`/`+0x460` 10/50; pitch limits -20/25 in first person, -15/40 in
+  third), so the gyro was always off there.
+- What tells it apart: its class `vehicleTankBaseObject`, at `vehicleTPPCameraComponent` `+0x320` and, for first person, at the
+  player's `moveComponent` `+0x270` (both read in the running game, the same object).
+- `red_engine.cpp`: gyro always on in it, in both cameras, through the same writes as the other vehicles. In first person without
+  the recentring's hold and stick nudges; in third person any turn restarts the recentring's time.
+- In game (log): recognised, turns applied in first and third person. **Not checked**: that `moveComponent` `+0x270` changes on getting
+  into another vehicle (no ordinary car in that session).
 
 ## 2026-12-23: Cyberpunk 2077: gyro in the vehicles' third-person camera, weapon drawn only
 

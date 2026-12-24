@@ -7,7 +7,7 @@ DualSense --HID--> SDL3 (inside gyrolib.dll)
           --> GyroLib: calibration, gravity fusion, gyro space, smoothing, curves, activation,
                        views (contexts), flick stick, settings panel
           --> gl_update(now, host_state, view) -> out.yaw_degrees / out.pitch_degrees
-          --> Gyro4All (winmm.dll proxy), on the game thread once per frame (end of the PeekMessageW pump):
+          --> Gyro4All (winmm.dll proxy), on the game thread once per frame (end of the message pump, or the engine's own hook):
               core (src/core/): GyroLib, gate (focus, pause, cursor, view), XInput / native pad, status
               engine module (src/engines/<engine>/, through Engine): the rest; for Unreal (unrealEngine/):
                 engine  <- GUObjectArray / FNamePool found by shape, reflection layout detected at runtime
@@ -20,7 +20,8 @@ DualSense --HID--> SDL3 (inside gyrolib.dll)
 ```
 
 Key rules:
-- All GyroLib calls on **one owner thread**: the game thread, from the `PeekMessageW` hook (`dllmain.cpp`).
+- All GyroLib calls on **one owner thread**, the game thread: the one that pumps window messages (`PeekMessageW` and
+  `PeekMessageA` hooks, `dllmain.cpp`), or the one an engine module runs the frame on (`Engine::frame_source`).
   The `gl_context` is created lazily on the first frame (`core/host.cpp`, `start_gyro`), never in `DllMain`;
   `DllMain` only registers hooks and reads (or creates) `Gyro4All.ini` and the profile. Exception: the DX12
   panel's render calls run on Gyro4All's own render worker thread (`overlay.cpp`), because UE moves

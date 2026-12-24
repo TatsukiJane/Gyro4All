@@ -7,7 +7,7 @@ Moved out of AGENTS.md. Where each file lives and what it does.
   ported to 32-bit games, each layout from the pointer size, never x64 offsets; the rest get `engines/generic/`, the gyro
   as right-stick input). Unreal (UE4) and Unity are in it with their camera probes; keep their code building for both.
 - `src/core/`: engine-neutral (CMake object library `gyro_core`).
-  - `dllmain.cpp`: entry point, engine selection and the per-frame `PeekMessageW` hook. `proxy.cpp`/`proxy.def`:
+  - `dllmain.cpp`: entry point, engine selection and the per-frame `PeekMessageW` and `PeekMessageA` hooks. `proxy.cpp`/`proxy.def`:
     forwarding to the System32 DLL with the proxy's own name (`winmm.dll` or `version.dll`).
   - `engine.hpp`/`engine.cpp`: the `Engine` interface every engine module implements, and `select_engine`.
   - `host.cpp`: the per-frame logic: GyroLib, the gyro gate (focus, pause, cursor, view), XInput/native pad,
@@ -22,9 +22,11 @@ Moved out of AGENTS.md. Where each file lives and what it does.
     header-only, unit-tested.
   - `xinput.cpp`: the SDL controller shown to the game as XInput. `nativepad.cpp`: the game's own
     PlayStation pad access (Sony's pad library), for `XInput=2` and native flick stick.
-  - `overlay.cpp`: GyroLib's DX12 settings panel. `notify.cpp`: on-screen notices (GDI); their texts in the panel's
+  - `overlay.cpp`: the hooks that draw the settings panel: GyroLib's own in DX12, `gyro4all.dll` (`src/panel/`) in the rest. `notify.cpp`: on-screen notices (GDI); their texts in the panel's
     languages are in `notice_text.hpp` (one row per notice, `notice::text<Id>(args)`), never a literal in `notify::show`. `deps.cpp`:
     Visual C++ runtime check before loading GyroLib. `log.cpp`, `perf.cpp`.
+- `src/panel/`: `gyro4all.dll`, loaded by `winmm.dll` when the panel is on: GyroLib's panel in DX9, DX10, DX11, Vulkan and
+  OpenGL games, and Gyro4All's own settings window (`settings_ui.cpp`, texts in `settings_text.hpp`) in those and DX12.
 - `src/engines/mgs4/`: Metal Gear Solid 4 (Master Collection), Konami's own engine (object library `gyro_mgs4`): three
   cameras' functions hooked through their RTTI vtables (`KSphericalCamera` slot 1, the free camera; `PL_PLG_CAM_TPS` slot
   11, L2 aim; `PL_SUBCAM_NORMAL` slot 4, first person), the gyro added to their angles; zoom from the camera manager's
@@ -56,7 +58,8 @@ Moved out of AGENTS.md. Where each file lives and what it does.
 - `profiles/`: per-game INI profiles, `<exe stem>.ini` (format in `docs/ADVANCED.md`, "Game profiles").
 - `docs/`: user documentation, shipped in the release zip.
 - `games/<Game>/`: per-game modding plan (look for MODDING_PLAN.md) notes and scripts (git-ignored).
-- `third_party/`: the GyroLib SDK and MinHook (git-ignored; versions in MODLOG).
+- `third_party/`: the GyroLib SDKs, MinHook, ImGui and Vulkan-Headers (git-ignored; versions in `tools/fetch-deps.sh` and
+  `tools/gyrolib-sdk.sh`).
 - `tools/`: build, package, deploy, benchmark and test tools (see Tooling). Engine-specific debug and camera-finding
   tools go in `tools/<engine>/` (same names as `src/engines/`), each with a `README.md` of step-by-step instructions:
   `tools/reEngine/` (`tdbdump.py`, `camera_finder.lua`), `tools/unrealEngine/` and `tools/unity/` (the built-in camera probes),
@@ -87,9 +90,10 @@ Moved out of AGENTS.md. Where each file lives and what it does.
     (`{0}`; `Catalog.Sentences` splits them). **A new or changed sentence there needs its row**: a test fails on a missing or
     incomplete one. A sentence without a row shows in English.
   - `src/manager/online-notices.json`: notices shown once at start, read from `main` on GitHub, so a push there publishes them to
-    every user. A list of `{"id", "title", "text", "url", "date", "until", "min_version", "max_version"}`; only `id` (never
+    every user. A list of `{"id", "title", "text", "url", "date", "until", "min_version", "max_version", "translations"}`; only `id` (never
     reused) and `title` are required, dates are `YYYY-MM-DD`. `text` takes **bold**, *italic*, lists and line breaks (`\n` or
-    `<br/>`), nothing else of markdown (`Markdown.cs`). Give passing notices an `until` so the list doesn't grow.
+    `<br/>`), nothing else of markdown (`Markdown.cs`). `translations` is `{"ru": {"title", "text"}}` by language code;
+    a missing one shows in English. Give passing notices an `until` so the list doesn't grow.
   - `GYRO4ALL_MANAGER_DATA=<folder>`: another data folder instead of `%LOCALAPPDATA%\Gyro4AllManager`, for testing.
 - `src/manager/*.cpp`: our earlier C++ manager (`mine` only, x64 build). Still built and unit-tested, no longer packed: the zip holds the C# one above. Never loaded by
   a game and no part of `winmm.dll`.
@@ -104,7 +108,7 @@ Moved out of AGENTS.md. Where each file lives and what it does.
 - `tests/`: unit tests of the parts that need no game (`profile_tests.cpp`, target `gyro4all_tests`, never shipped).
 - `bench/`: benchmark method and results.
 - `build/release/`: installable release zips, `Gyro4All-v<version>.zip` (git-ignored, like all of `build/`).
-- In a game's `Binaries\Win64`: `winmm.dll` (or `version.dll`) and `Gyro4All\` with `gyrolib.dll`,
+- In a game's `Binaries\Win64`: `winmm.dll` (or `version.dll`) and `Gyro4All\` with `gyrolib.dll`, `gyro4all.dll`,
   `profiles\`, `Gyro4All.ini` (mod settings) and `gyrolib.ini` (GyroLib settings), both created on first run,
   and the logs (`Gyro4All.log`, `Gyro4All-probe.log`).
 
